@@ -1,0 +1,8 @@
+.agents
+skills-lock.json
+node_modules/
+web-dist/
+dist/
+data/
+*.log
+.update-signing-key

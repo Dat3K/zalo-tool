@@ -1,0 +1,35 @@
+{
+  "name": "zalo-tool",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Công cụ gửi tin nhắn Zalo 1-1 hàng loạt có cá nhân hoá và biến thể nội dung",
+  "zaloTool": {
+    "updateUrl": "https://raw.githubusercontent.com/Dat3K/zalo-tool/main/latest.json",
+    "updatePublicKey": "MCowBQYDK2VwAyEAm/qmilymM3w0StUAc/EnB1jl9DpPZUgep7KwSFcWRUo="
+  },
+  "scripts": {
+    "dev:ui": "vite",
+    "build:ui": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "start": "bun run src/server.ts",
+    "build:exe": "bun run build:ui && bun build src/server.ts --compile --target=bun-windows-x64 --asset ./web-dist --windows-hide-console --outfile dist/zalo-tool.exe",
+    "make-manifest": "bun run scripts/make-manifest.ts",
+    "verify": "bun run typecheck && bun test"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "xlsx": "^0.18.5",
+    "zca-js": "2.4.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

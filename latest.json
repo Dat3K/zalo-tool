@@ -1,0 +1,9 @@
+{
+  "version": "1.1.0",
+  "url": "https://github.com/Dat3K/zalo-tool/releases/download/v1.1.0/zalo-tool.exe",
+  "sha256": "e8accd6e054863adc4f285abb2477f5feed95954aba747ec15ee15c7dc7f49c9",
+  "size": 117686784,
+  "notes": "Zalo Tool v1.1.0 (Windows x64): thêm tự cập nhật có xác minh chữ ký, sửa lỗi số 0 đầu cột SĐT trong Excel.",
+  "publishedAt": "2026-12-29T09:42:39.056Z",
+  "signature": "F/iLQ4/z0IL8Syujc+HTs7yIWbjlFiot3JXf+U/LK4VuDO+I3NjWZbYxbGjhKhQ4BPP2sXgAmSHwaYmLhR9gBg=="
+}

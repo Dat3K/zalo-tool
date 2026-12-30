@@ -179,6 +179,15 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
                 {linkedBatchLabel}
               </button>
             )}
+            {detail.recipients.length > 0 && (
+              <a
+                className="btn btn-secondary"
+                href={`/api/batches/${encodeURIComponent(detail.id)}/export.xlsx`}
+                download
+              >
+                Xuất Excel
+              </a>
+            )}
             {detail.status === 'running' && (
               <button
                 type="button"
@@ -222,6 +231,15 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
               <button type="button" className="btn btn-secondary" onClick={() => onOpenBatch(linkedBatchId)}>
                 {linkedBatchLabel}
               </button>
+            )}
+            {detail.recipients.length > 0 && (
+              <a
+                className="btn btn-secondary"
+                href={`/api/batches/${encodeURIComponent(detail.id)}/export.xlsx`}
+                download
+              >
+                Xuất Excel
+              </a>
             )}
             {onBackToHistory && (
               <button type="button" className="btn btn-secondary" onClick={onBackToHistory}>

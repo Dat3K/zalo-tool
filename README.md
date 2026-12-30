@@ -17,6 +17,7 @@ Công cụ Windows chạy cục bộ để gửi tin nhắn Zalo **1-1** tới d
 - Gửi tuần tự có delay ngẫu nhiên, nghỉ dài định kỳ; tự dừng khi gặp tín hiệu giới hạn tần suất.
 - Lưu trạng thái từng Người nhận trong SQLite (kể cả trạng thái **Gửi một phần**); tạm dừng / tiếp tục và chạy tiếp sau khi mở lại ứng dụng mà không gửi trùng text.
 - Báo cáo trên giao diện: trạng thái từng Người nhận, lý do lỗi, tổng hợp cuối đợt và lịch sử các Đợt gửi / Đợt kết bạn đã hoàn tất; liên kết qua lại giữa Đợt gửi gốc và Đợt kết bạn.
+- Xuất kết quả đợt hiện tại ra file Excel `.xlsx` (nút **Xuất Excel** trong báo cáo, gồm sheet Tổng quan và Chi tiết từng Người nhận kèm dữ liệu gốc từ file danh sách).
 - Tự kiểm tra bản cập nhật qua manifest HTTPS, tải bản mới có xác minh SHA-256/chữ ký Ed25519 (ưu tiên bản vá delta nhỏ, tự chuyển sang tải đầy đủ nếu không có/lỗi), tự thay tệp và khởi động lại (khôi phục bản cũ nếu bản mới lỗi).
 
 ## Chạy bản `.exe`
@@ -169,7 +170,7 @@ Mỗi dòng là một Người nhận. Cần ít nhất một trong hai cột đ
   - `batches/<id>/attachments/`: bản sao tệp đính kèm của Đợt gửi.
   - `updates/`: bản cập nhật đã tải (`zalo-tool-<version>.exe`), tệp tạm của quá trình tải/vá (`.part`), script tạm `apply-update.ps1`, `launch-apply-update.cmd` và log `apply-update.log`.
 - Server chỉ nghe `127.0.0.1`, kiểm tra `Host`/`Origin`; khi đã cấu hình `zaloTool.updateUrl`, ứng dụng gửi request GET tới máy chủ cập nhật (không gửi dữ liệu Người nhận hay phiên Zalo); ngoài ra chỉ có request tới Zalo khi đăng nhập/gửi tin.
-- Không có báo cáo xuất file CSV; báo cáo hiển thị trên giao diện.
+- Báo cáo hiển thị trên giao diện và xuất được file Excel `.xlsx` (không có xuất CSV).
 
 ## Phát triển & build
 

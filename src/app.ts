@@ -7,6 +7,7 @@ import { BatchService } from './batchService';
 import { Store } from './db';
 import { APP_NAME, APP_VERSION, MAX_ATTACHMENT_BYTES, UPDATE_MANIFEST_URL, UPDATE_PUBLIC_KEY } from './defaults';
 import { formatSendError } from './errors';
+import { buildBatchReportXlsx, reportFileName } from './report';
 import { buildSampleCsv, buildSampleXlsx } from './sheet';
 import { UpdateManager, type UpdateManagerInput } from './update';
 
@@ -347,6 +348,22 @@ export function createApp(options: AppOptions): AppInstance {
       }
       if (action === 'resume' && method === 'POST') {
         return json(batchService.resumeBatch(batchId));
+      }
+      if (action === 'export.xlsx' && method === 'GET') {
+        const detail = batchService.getBatchDetail(batchId);
+        if (detail.recipients.length === 0) {
+          throw new AppError(409, 'Chưa có Người nhận nào để xuất báo cáo.');
+        }
+        const now = options.now ? options.now() : Date.now();
+        const buffer = buildBatchReportXlsx(detail, now);
+        return new Response(toArrayBuffer(buffer), {
+          headers: {
+            'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition': `attachment; filename="${reportFileName(detail.kind, now)}"`,
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
       }
       return json({ error: 'Không tìm thấy API.' }, 404);
     }

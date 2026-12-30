@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as XLSX from 'xlsx';
 import type { AppStateResponse, BatchDetail, SessionState } from '../shared/types';
 import { createApp } from '../src/app';
 import type { AppInstance } from '../src/app';
@@ -210,6 +211,41 @@ describe('mock API end-to-end', () => {
     expect(historyDetail.status).toBe(200);
     expect(historyDetail.data.recipients.every((recipient) => recipient.status === 'sent')).toBe(true);
 
+    const exportResponse = await fetch(`${server.baseUrl}/api/batches/${batchId}/export.xlsx`);
+    expect(exportResponse.status).toBe(200);
+    expect(exportResponse.headers.get('content-type')).toContain('spreadsheetml.sheet');
+    expect(exportResponse.headers.get('content-disposition')).toMatch(
+      /^attachment; filename="bao-cao-gui-\d{8}-\d{4}\.xlsx"$/,
+    );
+    const exportWorkbook = XLSX.read(new Uint8Array(await exportResponse.arrayBuffer()), { type: 'array' });
+    expect(exportWorkbook.SheetNames).toEqual(['Tổng quan', 'Chi tiết']);
+    const exportDetailSheet = exportWorkbook.Sheets['Chi tiết'];
+    if (!exportDetailSheet) throw new Error('missing export detail sheet');
+    const exportRows = XLSX.utils.sheet_to_json<unknown[]>(exportDetailSheet, { header: 1, defval: '' });
+    expect(exportRows).toHaveLength(4);
+    expect(exportRows[0]?.slice(0, 10)).toEqual([
+      'Dòng',
+      'Người nhận',
+      'UID',
+      'SĐT',
+      'Trạng thái',
+      'Ghi chú',
+      'Nội dung gửi',
+      'Đã gửi nội dung',
+      'Đã gửi tệp',
+      'Số lần thử',
+    ]);
+    expect([exportRows[1]?.[0], exportRows[1]?.[2], exportRows[1]?.[3], exportRows[1]?.[4], exportRows[1]?.[7], exportRows[1]?.[8]]).toEqual([
+      2,
+      'mock-friend-1',
+      '0900000001',
+      'Đã gửi',
+      'Có',
+      'Có',
+    ]);
+    expect(exportRows[3]?.[0]).toBe(4);
+    expect(exportRows[3]?.[2]).toBe('mock-friend-3');
+
     const xlsxResponse = await fetch(`${server.baseUrl}/api/sample.xlsx`);
     expect(xlsxResponse.status).toBe(200);
     const xlsxBytes = new Uint8Array(await xlsxResponse.arrayBuffer());
@@ -359,6 +395,25 @@ describe('mock API end-to-end', () => {
     expect(retried.data.counts.failed).toBe(0);
     expect(retried.data.recipients.find((recipient) => recipient.id === failedRecipient.id)?.status).toBe('sent');
 
+    const friendExport = await fetch(`${server.baseUrl}/api/batches/${friendBatchId}/export.xlsx`);
+    expect(friendExport.status).toBe(200);
+    expect(friendExport.headers.get('content-disposition')).toContain('bao-cao-ket-ban-');
+    const friendWorkbook = XLSX.read(new Uint8Array(await friendExport.arrayBuffer()), { type: 'array' });
+    const friendSheet = friendWorkbook.Sheets['Chi tiết'];
+    if (!friendSheet) throw new Error('missing friend-request export sheet');
+    const friendRows = XLSX.utils.sheet_to_json<unknown[]>(friendSheet, { header: 1, defval: '' });
+    expect(friendRows[0]?.slice(0, 8)).toEqual([
+      'Dòng',
+      'Người nhận',
+      'UID',
+      'SĐT',
+      'Trạng thái',
+      'Ghi chú',
+      'Lời chào kết bạn',
+      'Số lần thử',
+    ]);
+    expect(friendRows.slice(1).map((row) => row[4])).toEqual(['Đã gửi lời mời', 'Đã gửi lời mời']);
+
     const sourceDetail = await getJson<BatchDetail>(server.baseUrl, `/api/batches/${batch.id}`);
     expect(sourceDetail.data.friendBatchId).toBe(friendBatchId);
 
@@ -406,6 +461,10 @@ describe('mock API end-to-end', () => {
     expect(badOrigin.status).toBe(403);
 
     const created = await postJson<BatchDetail>(server.baseUrl, '/api/batches', {});
+    const emptyExport = await fetch(`${server.baseUrl}/api/batches/${created.data.id}/export.xlsx`);
+    expect(emptyExport.status).toBe(409);
+    const missingExport = await fetch(`${server.baseUrl}/api/batches/does-not-exist/export.xlsx`);
+    expect(missingExport.status).toBe(404);
     const form = new FormData();
     form.append('file', new File(['ten,goi\nAn,Goi A'], 'bad.csv', { type: 'text/csv' }));
     const badImport = await fetch(`${server.baseUrl}/api/batches/${created.data.id}/import`, {

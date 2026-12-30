@@ -155,7 +155,7 @@ Mỗi dòng là một Người nhận. Cần ít nhất một trong hai cột đ
 ## Tốc độ, giới hạn & xử lý lỗi
 
 - Mặc định: delay ngẫu nhiên **15–30 giây** giữa các Người nhận; nghỉ **3 phút sau mỗi 25 Người nhận**; có thể chỉnh trong giao diện nhưng delay tối thiểu **10 giây**; cảnh báo khi đợt > **200 Người nhận**.
-- **Tự dừng cả đợt** khi Zalo báo giới hạn tần suất (mã `221`, "Vượt quá số request cho phép", hoặc response không có `msgId`). Đợt chuyển sang trạng thái tạm dừng do giới hạn; chỉ cho **Tiếp tục** sau tối thiểu **30 phút**.
+- **Tự dừng cả đợt** khi Zalo báo giới hạn tần suất (mã `221`, "Vượt quá số request cho phép", hoặc response không có `msgId`). Đợt chuyển sang trạng thái tạm dừng do giới hạn; chỉ cho **Tiếp tục** sau tối thiểu **15 phút**.
 - Lỗi "Không thể nhận tin nhắn từ bạn" ở bước gửi nội dung đầu tiên (text hoặc caption) được đánh dấu **Cần kết bạn** và chuyển sang Đợt kết bạn khi đợt gốc hoàn tất; mã `123` với thông báo khác, mã `114` và lỗi khác được đánh dấu **Lỗi** rồi tiếp tục Người nhận kế tiếp. Lỗi gửi tệp sau khi text đã tới giữ trạng thái **Gửi một phần** (không phải Cần kết bạn).
 - Lỗi mạng/timeout: tự retry **1 lần**; lỗi logic không retry.
 - Tạm dừng giữa chừng hoặc thoát ứng dụng: tiến độ được lưu; bấm **Tiếp tục** để gửi nốt, không gửi lại người đã xong.
@@ -196,7 +196,7 @@ Biến môi trường dùng cho phát triển/kiểm thử (không cần đặt 
 | `ZALOTOOL_PORT` | `43117` | Cổng HTTP local |
 | `ZALOTOOL_NO_OPEN=1` | mở trình duyệt | Không tự mở trình duyệt |
 | `ZALOTOOL_MIN_DELAY_SEC` | `10` | Hạ ngưỡng delay tối thiểu (chỉ dùng cho test/dev) |
-| `ZALOTOOL_COOLDOWN_MS` | `1800000` | Thời gian chờ sau tín hiệu giới hạn tần suất |
+| `ZALOTOOL_COOLDOWN_MS` | `900000` | Thời gian chờ sau tín hiệu giới hạn tần suất |
 | `ZALOTOOL_UPDATE_URL` | `zaloTool.updateUrl` | Ghi đè URL manifest cập nhật (dev/test) |
 | `ZALOTOOL_UPDATE_PUBLIC_KEY` | `zaloTool.updatePublicKey` | Ghi đè public key Ed25519 (base64 SPKI DER) |
 

@@ -34,5 +34,7 @@ export const DEFAULT_BATCH_SETTINGS: BatchSettings = {
   pauseMinSec: 3,
 };
 
+export const DEFAULT_COOLDOWN_MS = 15 * 60_000;
+
 export const MAX_IMPORT_ROWS = 5000;
 export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;

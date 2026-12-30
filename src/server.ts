@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createApp } from './app';
-import { APP_NAME, DEFAULT_PORT } from './defaults';
+import { APP_NAME, DEFAULT_COOLDOWN_MS, DEFAULT_PORT } from './defaults';
 import { formatSendError } from './errors';
 
 function isCompiled(): boolean {
@@ -83,7 +83,7 @@ async function main(): Promise<void> {
   const requestedPortRaw = envNumber('ZALOTOOL_PORT', DEFAULT_PORT);
   const requestedPort = requestedPortRaw > 0 && requestedPortRaw <= 65535 ? Math.floor(requestedPortRaw) : DEFAULT_PORT;
   const minDelaySec = envNumber('ZALOTOOL_MIN_DELAY_SEC', 10);
-  const cooldownMs = envNumber('ZALOTOOL_COOLDOWN_MS', 30 * 60_000);
+  const cooldownMs = envNumber('ZALOTOOL_COOLDOWN_MS', DEFAULT_COOLDOWN_MS);
 
   if (await isExistingInstance(requestedPort)) {
     openBrowser(`http://127.0.0.1:${requestedPort}/`);

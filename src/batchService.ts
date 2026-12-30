@@ -20,7 +20,7 @@ import { AppError } from './appError';
 import type { AuthManager } from './auth';
 import type { AttachmentRow, BatchRow, NewRecipient, RecipientRow } from './db';
 import { Store } from './db';
-import { DEFAULT_BATCH_SETTINGS, MAX_ATTACHMENT_BYTES } from './defaults';
+import { DEFAULT_BATCH_SETTINGS, DEFAULT_COOLDOWN_MS, MAX_ATTACHMENT_BYTES } from './defaults';
 import { classifySendError, errorCode, formatSendError } from './errors';
 import type { SendErrorKind } from './errors';
 import { findIdentityColumns, resolveRecipients } from './friends';
@@ -124,7 +124,7 @@ export class BatchService {
     this.now = options.now ?? Date.now;
     this.injectedSleep = options.sleep ?? null;
     this.rng = options.rng ?? Math.random;
-    this.cooldownMs = options.cooldownMs ?? 30 * 60_000;
+    this.cooldownMs = options.cooldownMs ?? DEFAULT_COOLDOWN_MS;
     this.minDelaySec = options.minDelaySec ?? 10;
   }
 

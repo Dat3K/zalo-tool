@@ -48,6 +48,8 @@ export interface RecipientRow {
   attachmentsSent: boolean;
   retryAttachment: boolean;
   attempts: number;
+  deferredAt: number | null;
+  deferCount: number;
   updatedAt: number;
 }
 
@@ -105,6 +107,8 @@ export interface RecipientPatch {
   attachmentsSent?: boolean;
   retryAttachment?: boolean;
   attempts?: number;
+  deferredAt?: number | null;
+  deferCount?: number;
 }
 
 const SCHEMA = `
@@ -145,6 +149,8 @@ CREATE TABLE IF NOT EXISTS recipients (
   attachments_sent INTEGER NOT NULL DEFAULT 0,
   retry_attachment INTEGER NOT NULL DEFAULT 0,
   attempts INTEGER NOT NULL DEFAULT 0,
+  deferred_at INTEGER,
+  defer_count INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_recipients_batch_row ON recipients(batch_id, row_index);
@@ -200,6 +206,8 @@ interface RecipientDbRow {
   attachments_sent: number;
   retry_attachment: number;
   attempts: number;
+  deferred_at: number | null;
+  defer_count: number;
   updated_at: number;
 }
 
@@ -271,6 +279,8 @@ function mapRecipient(row: RecipientDbRow): RecipientRow {
     attachmentsSent: row.attachments_sent === 1,
     retryAttachment: row.retry_attachment === 1,
     attempts: row.attempts,
+    deferredAt: row.deferred_at,
+    deferCount: row.defer_count,
     updatedAt: row.updated_at,
   };
 }
@@ -315,6 +325,16 @@ export class Store {
     this.db.exec(
       'CREATE UNIQUE INDEX IF NOT EXISTS idx_batches_source_friend ON batches(source_batch_id) WHERE source_batch_id IS NOT NULL',
     );
+    const recipientColumns = this.db
+      .query<{ name: string }, []>("PRAGMA table_info('recipients')")
+      .all()
+      .map((row) => row.name);
+    if (!recipientColumns.includes('deferred_at')) {
+      this.db.exec('ALTER TABLE recipients ADD COLUMN deferred_at INTEGER');
+    }
+    if (!recipientColumns.includes('defer_count')) {
+      this.db.exec('ALTER TABLE recipients ADD COLUMN defer_count INTEGER NOT NULL DEFAULT 0');
+    }
   }
 
   close(): void {
@@ -443,7 +463,10 @@ export class Store {
       .query<RecipientDbRow, [string]>(
         `SELECT * FROM recipients
          WHERE batch_id = ? AND (status IN ('pending','held') OR (status = 'partial' AND retry_attachment = 1))
-         ORDER BY row_index ASC, id ASC LIMIT 1`,
+         ORDER BY CASE WHEN deferred_at IS NULL THEN 0 ELSE 1 END ASC,
+                  CASE WHEN deferred_at IS NULL THEN row_index ELSE deferred_at END ASC,
+                  row_index ASC, id ASC
+         LIMIT 1`,
       )
       .get(batchId);
     return row ? mapRecipient(row) : null;
@@ -464,6 +487,8 @@ export class Store {
     if (patch.attachmentsSent !== undefined) columns.attachments_sent = patch.attachmentsSent ? 1 : 0;
     if (patch.retryAttachment !== undefined) columns.retry_attachment = patch.retryAttachment ? 1 : 0;
     if (patch.attempts !== undefined) columns.attempts = patch.attempts;
+    if (patch.deferredAt !== undefined) columns.deferred_at = patch.deferredAt;
+    if (patch.deferCount !== undefined) columns.defer_count = patch.deferCount;
 
     const keys = Object.keys(columns);
     const sql = `UPDATE recipients SET ${keys.map((key) => `${key} = ?`).join(', ')} WHERE id = ?`;

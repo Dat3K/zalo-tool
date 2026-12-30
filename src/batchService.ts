@@ -20,7 +20,14 @@ import { AppError } from './appError';
 import type { AuthManager } from './auth';
 import type { AttachmentRow, BatchRow, NewRecipient, RecipientRow } from './db';
 import { Store } from './db';
-import { DEFAULT_BATCH_SETTINGS, DEFAULT_COOLDOWN_MS, MAX_ATTACHMENT_BYTES } from './defaults';
+import {
+  DEFAULT_BATCH_SETTINGS,
+  DEFAULT_COOLDOWN_MS,
+  MAX_ATTACHMENT_BYTES,
+  RATE_LIMIT_CONSECUTIVE_LIMIT,
+  RATE_LIMIT_MAX_RETRIES,
+  RATE_LIMIT_RETRY_DELAY_MS,
+} from './defaults';
 import { classifySendError, errorCode, formatSendError } from './errors';
 import type { SendErrorKind } from './errors';
 import { findIdentityColumns, resolveRecipients } from './friends';
@@ -113,6 +120,7 @@ export class BatchService {
   private readonly injectedSleep: ((ms: number) => Promise<void>) | null;
   private readonly rng: () => number;
   private readonly runtimes = new Map<string, BatchRuntimeInfo>();
+  private readonly rateLimitStreaks = new Map<string, Set<number>>();
   private readonly pauseRequests = new Set<string>();
   private readonly running = new Set<string>();
   private readonly loopPromises = new Map<string, Promise<void>>();
@@ -484,6 +492,7 @@ export class BatchService {
       now,
     );
     this.pauseRequests.delete(batchId);
+    this.clearRateLimitStreak(batchId);
     this.kickLoop(batchId);
     return this.getBatchDetail(batchId);
   }
@@ -500,14 +509,6 @@ export class BatchService {
       throw new AppError(409, 'Đợt gửi không ở trạng thái tạm dừng.');
     }
     const now = this.now();
-    if (batch.status === 'rate_limited' && batch.cooldownUntil && now < batch.cooldownUntil) {
-      const remainingSeconds = Math.ceil((batch.cooldownUntil - now) / 1000);
-      throw new AppError(
-        409,
-        `Zalo đang giới hạn tần suất. Vui lòng chờ thêm ${remainingSeconds} giây trước khi tiếp tục.`,
-        { cooldownUntil: batch.cooldownUntil },
-      );
-    }
     if (!this.auth.getGateway()) {
       throw new AppError(401, 'Chưa đăng nhập Zalo. Hãy đăng nhập lại rồi bấm Tiếp tục.');
     }
@@ -522,6 +523,7 @@ export class BatchService {
     }
 
     this.pauseRequests.delete(batchId);
+    this.clearRateLimitStreak(batchId);
     this.store.updateBatch(batchId, { status: 'running', cooldownUntil: null, pauseReason: null, error: null }, now);
     this.kickLoop(batchId);
     return this.getBatchDetail(batchId);
@@ -714,10 +716,6 @@ export class BatchService {
             : await this.sendOne(recipient, attachments, gateway);
         runtime.currentRecipientId = null;
 
-        if (outcome.type === 'rate_limited') {
-          this.enterRateLimited(batchId, outcome.message);
-          break;
-        }
         if (outcome.type === 'auth') {
           this.setPaused(
             batchId,
@@ -725,6 +723,14 @@ export class BatchService {
             'Phiên Zalo không hợp lệ hoặc đã hết hạn. Hãy đăng nhập lại rồi bấm Tiếp tục.',
           );
           break;
+        }
+        if (outcome.type === 'rate_limited') {
+          if (this.recordRateLimitOutcome(batchId, recipient.id)) {
+            this.enterRateLimited(batchId, outcome.message);
+            break;
+          }
+        } else {
+          this.clearRateLimitStreak(batchId);
         }
 
         processedSincePause++;
@@ -764,6 +770,7 @@ export class BatchService {
       }
     } finally {
       this.pauseRequests.delete(batchId);
+      this.clearRateLimitStreak(batchId);
       this.running.delete(batchId);
       this.runtimes.delete(batchId);
     }
@@ -790,25 +797,33 @@ export class BatchService {
     return this.pauseRequests.has(batchId);
   }
 
-  private async retryWait(): Promise<void> {
+  private async retryWait(ms: number): Promise<void> {
     if (this.injectedSleep) {
-      await this.injectedSleep(2000);
+      await this.injectedSleep(ms);
       return;
     }
-    await sleepFor(2000);
+    await sleepFor(ms);
   }
 
   private async attemptStage<T>(operation: () => Promise<T>): Promise<StageResult<T>> {
-    try {
-      return { ok: true, value: await operation() };
-    } catch (firstError) {
-      const kind = classifySendError(firstError);
-      if (kind !== 'transient') return { ok: false, kind, error: firstError };
-      await this.retryWait();
+    let rateLimitRetriesLeft = RATE_LIMIT_MAX_RETRIES;
+    let transientRetriesLeft = 1;
+    while (true) {
       try {
         return { ok: true, value: await operation() };
-      } catch (secondError) {
-        return { ok: false, kind: classifySendError(secondError), error: secondError };
+      } catch (error) {
+        const kind = classifySendError(error);
+        if (kind === 'rate_limit' && rateLimitRetriesLeft > 0) {
+          rateLimitRetriesLeft--;
+          await this.retryWait(RATE_LIMIT_RETRY_DELAY_MS);
+          continue;
+        }
+        if (kind === 'transient' && transientRetriesLeft > 0) {
+          transientRetriesLeft--;
+          await this.retryWait(2000);
+          continue;
+        }
+        return { ok: false, kind, error };
       }
     }
   }
@@ -828,7 +843,7 @@ export class BatchService {
   }
 
   private handleStageFailure(
-    recipientId: number,
+    recipient: RecipientRow,
     kind: SendErrorKind,
     error: unknown,
     stage: FailureStage,
@@ -838,7 +853,7 @@ export class BatchService {
 
     if (kind === 'needs_friend' && !attachmentStage) {
       this.store.updateRecipient(
-        recipientId,
+        recipient.id,
         { status: 'needs_friend', retryAttachment: false, error: message },
         this.now(),
       );
@@ -846,31 +861,13 @@ export class BatchService {
     }
 
     if (kind === 'rate_limit') {
-      if (attachmentStage) {
-        this.store.updateRecipient(
-          recipientId,
-          {
-            status: 'partial',
-            attachmentsSent: false,
-            retryAttachment: true,
-            error: `Đã gửi nội dung nhưng Zalo giới hạn tần suất khi gửi tệp: ${message}`,
-          },
-          this.now(),
-        );
-      } else {
-        this.store.updateRecipient(
-          recipientId,
-          { status: 'held', retryAttachment: false, error: `Zalo giới hạn tần suất: ${message}` },
-          this.now(),
-        );
-      }
-      return { type: 'rate_limited', message };
+      return this.handleRateLimitFailure(recipient, message, attachmentStage);
     }
 
     if (kind === 'auth') {
       if (attachmentStage) {
         this.store.updateRecipient(
-          recipientId,
+          recipient.id,
           {
             status: 'partial',
             attachmentsSent: false,
@@ -881,7 +878,7 @@ export class BatchService {
         );
       } else {
         this.store.updateRecipient(
-          recipientId,
+          recipient.id,
           { status: 'held', retryAttachment: false, error: `Phiên Zalo không hợp lệ: ${message}` },
           this.now(),
         );
@@ -891,7 +888,7 @@ export class BatchService {
 
     if (attachmentStage) {
       this.store.updateRecipient(
-        recipientId,
+        recipient.id,
         {
           status: 'partial',
           attachmentsSent: false,
@@ -902,12 +899,72 @@ export class BatchService {
       );
     } else {
       this.store.updateRecipient(
-        recipientId,
+        recipient.id,
         { status: 'failed', retryAttachment: false, error: message },
         this.now(),
       );
     }
     return { type: 'done' };
+  }
+
+  private handleRateLimitFailure(
+    recipient: RecipientRow,
+    message: string,
+    attachmentStage: boolean,
+  ): SendOutcome {
+    const now = this.now();
+    const retriesLabel = `Đã thử lại ${RATE_LIMIT_MAX_RETRIES} lần`;
+    const canDefer = recipient.deferCount < 1;
+    if (attachmentStage) {
+      if (canDefer) {
+        this.store.updateRecipient(
+          recipient.id,
+          {
+            status: 'partial',
+            attachmentsSent: false,
+            retryAttachment: true,
+            error: `Đã gửi nội dung nhưng Zalo giới hạn tần suất khi gửi tệp: ${message}. ${retriesLabel} và tạm hoãn xuống cuối hàng chờ.`,
+            deferredAt: now,
+            deferCount: recipient.deferCount + 1,
+          },
+          now,
+        );
+      } else {
+        this.store.updateRecipient(
+          recipient.id,
+          {
+            status: 'partial',
+            attachmentsSent: false,
+            retryAttachment: false,
+            error: `Đã gửi nội dung nhưng Zalo vẫn giới hạn tần suất khi gửi tệp sau khi thử lại: ${message}`,
+          },
+          now,
+        );
+      }
+    } else if (canDefer) {
+      this.store.updateRecipient(
+        recipient.id,
+        {
+          status: 'held',
+          retryAttachment: false,
+          error: `Zalo giới hạn tần suất: ${message}. ${retriesLabel} và tạm hoãn xuống cuối hàng chờ.`,
+          deferredAt: now,
+          deferCount: recipient.deferCount + 1,
+        },
+        now,
+      );
+    } else {
+      this.store.updateRecipient(
+        recipient.id,
+        {
+          status: 'failed',
+          retryAttachment: false,
+          error: `Zalo vẫn giới hạn tần suất sau khi thử lại ở hàng chờ: ${message}`,
+        },
+        now,
+      );
+    }
+    return { type: 'rate_limited', message };
   }
 
   private async sendOne(
@@ -956,14 +1013,14 @@ export class BatchService {
         this.markSent(recipient.id);
         return { type: 'done' };
       }
-      return this.handleStageFailure(recipient.id, attempt.kind, attempt.error, 'caption');
+      return this.handleStageFailure(recipient, attempt.kind, attempt.error, 'caption');
     }
 
     let textSent = recipient.textSent;
     if (!textSent) {
       const textAttempt = await this.attemptStage(() => gateway.sendText(uid, text));
       if (!textAttempt.ok) {
-        return this.handleStageFailure(recipient.id, textAttempt.kind, textAttempt.error, 'text');
+        return this.handleStageFailure(recipient, textAttempt.kind, textAttempt.error, 'text');
       }
       textSent = true;
       this.store.updateRecipient(recipient.id, { textSent: true, error: null }, this.now());
@@ -979,7 +1036,7 @@ export class BatchService {
       this.markSent(recipient.id);
       return { type: 'done' };
     }
-    return this.handleStageFailure(recipient.id, attachmentAttempt.kind, attachmentAttempt.error, 'attachments');
+    return this.handleStageFailure(recipient, attachmentAttempt.kind, attachmentAttempt.error, 'attachments');
   }
 
   private markFriendRequestSent(recipientId: number): void {
@@ -998,26 +1055,21 @@ export class BatchService {
     );
   }
 
-  private handleFriendRequestFailure(recipientId: number, kind: SendErrorKind, error: unknown): SendOutcome {
+  private handleFriendRequestFailure(recipient: RecipientRow, kind: SendErrorKind, error: unknown): SendOutcome {
     const message = formatSendError(error);
     if (kind === 'rate_limit') {
-      this.store.updateRecipient(
-        recipientId,
-        { status: 'held', retryAttachment: false, error: `Zalo giới hạn tần suất: ${message}` },
-        this.now(),
-      );
-      return { type: 'rate_limited', message };
+      return this.handleRateLimitFailure(recipient, message, false);
     }
     if (kind === 'auth') {
       this.store.updateRecipient(
-        recipientId,
+        recipient.id,
         { status: 'held', retryAttachment: false, error: `Phiên Zalo không hợp lệ: ${message}` },
         this.now(),
       );
       return { type: 'auth', message };
     }
     this.store.updateRecipient(
-      recipientId,
+      recipient.id,
       { status: 'failed', retryAttachment: false, error: message },
       this.now(),
     );
@@ -1066,7 +1118,7 @@ export class BatchService {
       this.markFriendRequestSent(recipient.id);
       return { type: 'done' };
     }
-    return this.handleFriendRequestFailure(recipient.id, attempt.kind, attempt.error);
+    return this.handleFriendRequestFailure(recipient, attempt.kind, attempt.error);
   }
 
   async sendFriendRequestNow(batchId: string, recipientId: number): Promise<BatchDetail> {
@@ -1074,17 +1126,8 @@ export class BatchService {
     if (batch.kind !== 'friend_request') {
       throw new AppError(400, 'Chỉ Đợt kết bạn mới gửi lời mời kết bạn.');
     }
-    const now = this.now();
     if (batch.status === 'running') {
       throw new AppError(409, 'Đợt kết bạn đang chạy, hãy tạm dừng hoặc dùng nút Gửi tất cả.');
-    }
-    if (batch.status === 'rate_limited' && batch.cooldownUntil && now < batch.cooldownUntil) {
-      const remainingSeconds = Math.ceil((batch.cooldownUntil - now) / 1000);
-      throw new AppError(
-        409,
-        `Zalo đang giới hạn tần suất. Vui lòng chờ thêm ${remainingSeconds} giây trước khi gửi.`,
-        { cooldownUntil: batch.cooldownUntil },
-      );
     }
     const gateway = this.auth.getGateway();
     if (!gateway) throw new AppError(401, 'Chưa đăng nhập Zalo. Hãy đăng nhập bằng mã QR trước.');
@@ -1104,23 +1147,46 @@ export class BatchService {
     }
 
     const outcome = await this.sendFriendRequestOne(recipient, gateway);
-    if (outcome.type === 'rate_limited') {
-      this.enterRateLimited(batchId, outcome.message);
-    } else if (outcome.type === 'auth') {
+    if (outcome.type === 'auth') {
       this.setPaused(batchId, 'auth', 'Phiên Zalo không hợp lệ hoặc đã hết hạn. Hãy đăng nhập lại rồi bấm Tiếp tục.');
-    } else {
-      const fresh = this.requireBatch(batchId);
-      if (
-        (fresh.status === 'draft' || fresh.status === 'paused' || fresh.status === 'rate_limited') &&
-        !this.store.findNextEligibleRecipient(batchId)
-      ) {
-        this.completeBatch(batchId);
+      return this.getBatchDetail(batchId);
+    }
+    if (outcome.type === 'rate_limited') {
+      if (this.recordRateLimitOutcome(batchId, recipient.id)) {
+        this.enterRateLimited(batchId, outcome.message);
+        return this.getBatchDetail(batchId);
       }
+    } else {
+      this.clearRateLimitStreak(batchId);
+    }
+    const fresh = this.requireBatch(batchId);
+    if (
+      (fresh.status === 'draft' || fresh.status === 'paused' || fresh.status === 'rate_limited') &&
+      !this.store.findNextEligibleRecipient(batchId)
+    ) {
+      this.completeBatch(batchId);
     }
     return this.getBatchDetail(batchId);
   }
 
+  private recordRateLimitOutcome(batchId: string, recipientId: number): boolean {
+    let streak = this.rateLimitStreaks.get(batchId);
+    if (!streak) {
+      streak = new Set<number>();
+      this.rateLimitStreaks.set(batchId, streak);
+    }
+    streak.add(recipientId);
+    if (streak.size < RATE_LIMIT_CONSECUTIVE_LIMIT) return false;
+    this.rateLimitStreaks.delete(batchId);
+    return true;
+  }
+
+  private clearRateLimitStreak(batchId: string): void {
+    this.rateLimitStreaks.delete(batchId);
+  }
+
   private setPaused(batchId: string, reason: string, error: string | null): void {
+    this.clearRateLimitStreak(batchId);
     this.store.updateBatch(
       batchId,
       { status: 'paused', pauseReason: reason, error, cooldownUntil: null },
@@ -1133,13 +1199,14 @@ export class BatchService {
     const now = this.now();
     const cooldownUntil = now + this.cooldownMs;
     const minutes = Math.max(1, Math.round(this.cooldownMs / 60_000));
+    this.clearRateLimitStreak(batchId);
     this.store.updateBatch(
       batchId,
       {
         status: 'rate_limited',
         cooldownUntil,
         pauseReason: 'rate_limit',
-        error: `Zalo giới hạn tần suất gửi tin (${message}). Đợt gửi đã tạm dừng; có thể tiếp tục sau ít nhất ${minutes} phút.`,
+        error: `Zalo giới hạn tần suất gửi tin (${message}). ${RATE_LIMIT_CONSECUTIVE_LIMIT} Người nhận liên tiếp vẫn bị giới hạn sau khi thử lại — đợt đã tạm dừng. Có thể chờ ${minutes} phút hoặc bấm Tiếp tục để thử lại ngay (bỏ qua thời gian chờ).`,
       },
       now,
     );
@@ -1148,6 +1215,7 @@ export class BatchService {
 
   private completeBatch(batchId: string): void {
     const now = this.now();
+    this.clearRateLimitStreak(batchId);
     const batch = this.store.getBatch(batchId);
     this.store.updateBatch(
       batchId,

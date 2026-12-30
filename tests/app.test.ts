@@ -253,37 +253,44 @@ describe('mock API end-to-end', () => {
     expect(xlsxBytes[1]).toBe(0x4b);
   });
 
-  test('rate limit on text pauses batch; resume is gated by cooldown then completes', async () => {
+  test('rate limit on text retries and completes without stopping the batch', async () => {
     const server = await startTestApp({ cooldownMs: 120 });
     const csv = 'zalo_uid,sdt,ten\n,0900000094,Rate Limit Một Lần\n,0900000001,An';
     const batch = await createBatchWithCsv(server.baseUrl, csv, 'Chào {{ten}}');
     const started = await postJson<BatchDetail>(server.baseUrl, `/api/batches/${batch.id}/start`, { confirmed: true });
     expect(started.status).toBe(200);
 
-    const stopped = await pollBatch(server.baseUrl, batch.id, (value) => value.status === 'rate_limited');
-    expect(stopped.counts.held).toBe(1);
-    expect(stopped.cooldownUntil).not.toBeNull();
-    expect(stopped.error).toContain('giới hạn tần suất');
-
-    const earlyResume = await postJson<{ error: string; cooldownUntil?: number }>(
-      server.baseUrl,
-      `/api/batches/${batch.id}/resume`,
-      {},
-    );
-    expect(earlyResume.status).toBe(409);
-    expect(earlyResume.data.cooldownUntil).toBe(stopped.cooldownUntil ?? undefined);
-
-    server.advanceClock(200);
-    const resumed = await postJson<BatchDetail>(server.baseUrl, `/api/batches/${batch.id}/resume`, {});
-    expect(resumed.status).toBe(200);
-    expect(resumed.data.status).toBe('running');
-
     const completed = await pollBatch(server.baseUrl, batch.id, (value) => value.status === 'completed');
     expect(completed.counts.sent).toBe(2);
     expect(completed.counts.held).toBe(0);
+    expect(completed.cooldownUntil).toBeNull();
   });
 
-  test('rate limit on attachment after text resumes only missing files', async () => {
+  test('resume skips the rate-limit cooldown', async () => {
+    const server = await startTestApp({ cooldownMs: 900_000 });
+    const csv = 'zalo_uid,sdt,ten\n,0900000001,An';
+    const batch = await createBatchWithCsv(server.baseUrl, csv, 'Chào {{ten}}');
+    server.app.store.updateBatch(
+      batch.id,
+      {
+        status: 'rate_limited',
+        cooldownUntil: 9_999_999_999_999,
+        pauseReason: 'rate_limit',
+        error: 'Zalo giới hạn tần suất gửi tin. Có thể chờ 15 phút hoặc bấm Tiếp tục để thử lại ngay.',
+      },
+      1_700_000_000_000,
+    );
+
+    const resumed = await postJson<BatchDetail>(server.baseUrl, `/api/batches/${batch.id}/resume`, {});
+    expect(resumed.status).toBe(200);
+    expect(resumed.data.status).toBe('running');
+    expect(resumed.data.cooldownUntil).toBeNull();
+
+    const completed = await pollBatch(server.baseUrl, batch.id, (value) => value.status === 'completed');
+    expect(completed.counts.sent).toBe(1);
+  });
+
+  test('rate limit on attachment after text retries and completes without stopping the batch', async () => {
     const server = await startTestApp({ cooldownMs: 120 });
     const csv = 'zalo_uid,sdt,ten\n,0900000098,Bạn Thiếu Tệp\n,0900000001,An';
     const batch = await createBatchWithCsv(server.baseUrl, csv, 'Chào {{ten}}');
@@ -299,18 +306,10 @@ describe('mock API end-to-end', () => {
     const started = await postJson<BatchDetail>(server.baseUrl, `/api/batches/${batch.id}/start`, { confirmed: true });
     expect(started.status).toBe(200);
 
-    const stopped = await pollBatch(server.baseUrl, batch.id, (value) => value.status === 'rate_limited');
-    const partial = stopped.recipients.find((recipient) => recipient.status === 'partial');
-    expect(partial?.textSent).toBe(true);
-    expect(partial?.attachmentsSent).toBe(false);
-    expect(partial?.retryAttachment).toBe(true);
-
-    server.advanceClock(200);
-    const resumed = await postJson<BatchDetail>(server.baseUrl, `/api/batches/${batch.id}/resume`, {});
-    expect(resumed.status).toBe(200);
     const completed = await pollBatch(server.baseUrl, batch.id, (value) => value.status === 'completed');
     expect(completed.counts.sent).toBe(2);
     expect(completed.counts.partial).toBe(0);
+    expect(completed.counts.held).toBe(0);
     expect(completed.recipients.every((recipient) => recipient.textSent && recipient.attachmentsSent)).toBe(true);
   });
 

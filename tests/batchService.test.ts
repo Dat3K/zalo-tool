@@ -433,49 +433,155 @@ describe('error handling and retries', () => {
 });
 
 describe('rate limiting and partial delivery', () => {
-  test('rate-limit on text stops batch with cooldown; resume succeeds after cooldown', async () => {
+  test('rate-limit on text retries every 5s and succeeds without pausing batch', async () => {
     const h = createHarness();
     let textCalls = 0;
     h.gateway.textHandler = async () => {
       textCalls++;
-      if (textCalls === 1) throw Object.assign(new Error('Vượt quá số request cho phép'), { code: 221 });
+      if (textCalls <= 3) throw Object.assign(new Error('Vượt quá số request cho phép'), { code: 221 });
       return { msgIds: ['ok'] };
     };
     const detail = await setupBatch(h, { rows: [',0900000001,An,Goi A'], template: 'Chào {{ten}}' });
-    const stopped = await runToIdle(h, detail.id);
-    expect(stopped.status).toBe('rate_limited');
-    expect(stopped.cooldownUntil).toBe(h.now() + 60_000);
-    expect(stopped.error).toContain('giới hạn tần suất');
-    expect(stopped.counts.held).toBe(1);
-    expect(stopped.recipients[0]?.textSent).toBe(false);
-
-    const early = catchAppError(() => h.service.resumeBatch(detail.id));
-    expect(early.status).toBe(409);
-    expect(early.extra?.cooldownUntil).toBe(stopped.cooldownUntil);
-
-    h.advance(60_001);
-    expect(h.service.resumeBatch(detail.id).status).toBe('running');
-    await h.service.waitForIdle(detail.id);
-    const done = h.service.getBatchDetail(detail.id);
+    const done = await runToIdle(h, detail.id);
     expect(done.status).toBe('completed');
+    expect(done.cooldownUntil).toBeNull();
     expect(done.counts.sent).toBe(1);
-    expect(textCalls).toBe(2);
+    expect(done.counts.held).toBe(0);
+    expect(textCalls).toBe(4);
+    expect(h.sleepCalls.filter((ms) => ms === 5000)).toHaveLength(3);
     expect(done.recipients[0]?.error).toBeNull();
   });
 
-  test('missing msgId signal from gateway also stops the batch', async () => {
+  test('rate-limit after 3 retries defers recipient; single-recipient batch fails after one retry pass without pausing', async () => {
+    const h = createHarness();
+    h.gateway.textHandler = async () => {
+      throw Object.assign(new Error('Vượt quá số request cho phép'), { code: 221 });
+    };
+    const detail = await setupBatch(h, { rows: [',0900000001,An,Goi A'], template: 'Chào {{ten}}' });
+    const done = await runToIdle(h, detail.id);
+    expect(done.status).toBe('completed');
+    expect(done.cooldownUntil).toBeNull();
+    expect(done.counts.failed).toBe(1);
+    expect(done.counts.held).toBe(0);
+    const recipient = done.recipients[0];
+    expect(recipient?.status).toBe('failed');
+    expect(recipient?.error).toContain('sau khi thử lại ở hàng chờ');
+    expect(h.gateway.calls.length).toBe(8);
+    expect(h.sleepCalls.filter((ms) => ms === 5000)).toHaveLength(6);
+    const stored = recipient ? h.store.getRecipient(recipient.id) : null;
+    expect(stored?.deferCount).toBe(1);
+    expect(stored?.deferredAt).not.toBeNull();
+  });
+
+  test('three consecutive deferred recipients pause batch; resume bypasses cooldown and processes pending before deferred', async () => {
+    const h = createHarness();
+    const failures = new Map<string, number>();
+    h.gateway.textHandler = async (uid) => {
+      const count = (failures.get(uid) ?? 0) + 1;
+      failures.set(uid, count);
+      if (uid !== 'u4' && count <= 4) {
+        throw Object.assign(new Error('Vượt quá số request cho phép'), { code: 221 });
+      }
+      return { msgIds: ['ok'] };
+    };
+    const detail = await setupBatch(h, {
+      rows: ['u1,,An,Goi A', 'u2,,Bình,Goi B', 'u3,,Cường,Goi C', 'u4,,Dũng,Goi D'],
+      template: 'Chào {{ten}}',
+    });
+    const paused = await runToIdle(h, detail.id);
+    expect(paused.status).toBe('rate_limited');
+    expect(paused.cooldownUntil).toBe(h.now() + 60_000);
+    expect(paused.error).toContain('3 Người nhận liên tiếp');
+    expect(paused.counts.held).toBe(3);
+    expect(paused.counts.pending).toBe(1);
+    expect(h.gateway.calls.map((call) => call.uid)).toEqual([
+      'u1', 'u1', 'u1', 'u1',
+      'u2', 'u2', 'u2', 'u2',
+      'u3', 'u3', 'u3', 'u3',
+    ]);
+    for (const recipient of paused.recipients.filter((item) => item.status === 'held')) {
+      const stored = h.store.getRecipient(recipient.id);
+      expect(stored?.deferCount).toBe(1);
+      expect(stored?.deferredAt).toBe(h.now());
+    }
+
+    const resumed = h.service.resumeBatch(detail.id);
+    expect(resumed.status).toBe('running');
+    expect(resumed.cooldownUntil).toBeNull();
+    await h.service.waitForIdle(detail.id);
+    const done = h.service.getBatchDetail(detail.id);
+    expect(done.status).toBe('completed');
+    expect(done.counts.sent).toBe(4);
+    expect(done.counts.held).toBe(0);
+    expect(h.gateway.calls.slice(12).map((call) => call.uid)).toEqual(['u4', 'u1', 'u2', 'u3']);
+  });
+
+  test('rate-limit failures on the retry pass still count toward the consecutive streak', async () => {
+    const h = createHarness();
+    h.gateway.textHandler = async () => {
+      throw Object.assign(new Error('Vượt quá số request cho phép'), { code: 221 });
+    };
+    const detail = await setupBatch(h, {
+      rows: ['u1,,An,Goi A', 'u2,,Bình,Goi B', 'u3,,Cường,Goi C'],
+      template: 'Chào {{ten}}',
+    });
+    const first = await runToIdle(h, detail.id);
+    expect(first.status).toBe('rate_limited');
+    expect(first.counts.held).toBe(3);
+    expect(h.gateway.calls.length).toBe(12);
+
+    expect(h.service.resumeBatch(detail.id).status).toBe('running');
+    await h.service.waitForIdle(detail.id);
+    const second = h.service.getBatchDetail(detail.id);
+    expect(second.status).toBe('rate_limited');
+    expect(second.counts.failed).toBe(3);
+    expect(second.cooldownUntil).toBe(h.now() + 60_000);
+    expect(h.gateway.calls.length).toBe(24);
+
+    const done = h.service.resumeBatch(detail.id);
+    expect(done.status).toBe('completed');
+    expect(done.counts.failed).toBe(3);
+  });
+
+  test('successful sends reset the consecutive rate-limit streak', async () => {
+    const h = createHarness();
+    const failures = new Map<string, number>();
+    h.gateway.textHandler = async (uid) => {
+      if (uid === 'u1' || uid === 'u3' || uid === 'u5') {
+        const count = (failures.get(uid) ?? 0) + 1;
+        failures.set(uid, count);
+        if (count <= 4) throw Object.assign(new Error('Vượt quá số request cho phép'), { code: 221 });
+      }
+      return { msgIds: ['ok'] };
+    };
+    const detail = await setupBatch(h, {
+      rows: ['u1,,A1,Goi A', 'u2,,A2,Goi B', 'u3,,A3,Goi C', 'u4,,A4,Goi D', 'u5,,A5,Goi E', 'u6,,A6,Goi F'],
+      template: 'Chào {{ten}}',
+    });
+    const done = await runToIdle(h, detail.id);
+    expect(done.status).toBe('completed');
+    expect(done.cooldownUntil).toBeNull();
+    expect(done.counts.sent).toBe(6);
+    expect(done.counts.held).toBe(0);
+    expect(done.counts.failed).toBe(0);
+  });
+
+  test('missing msgId signal uses the same retry and consecutive pause rules', async () => {
     const h = createHarness();
     h.gateway.textHandler = async () => {
       throw new RateLimitSignalError();
     };
-    const detail = await setupBatch(h, { rows: [',0900000001,An,Goi A'], template: 'Chào {{ten}}' });
-    const stopped = await runToIdle(h, detail.id);
-    expect(stopped.status).toBe('rate_limited');
-    expect(stopped.counts.held).toBe(1);
-    expect(h.gateway.calls.length).toBe(1);
+    const detail = await setupBatch(h, {
+      rows: ['u1,,An,Goi A', 'u2,,Bình,Goi B', 'u3,,Cường,Goi C'],
+      template: 'Chào {{ten}}',
+    });
+    const paused = await runToIdle(h, detail.id);
+    expect(paused.status).toBe('rate_limited');
+    expect(paused.counts.held).toBe(3);
+    expect(h.gateway.calls.length).toBe(12);
   });
 
-  test('rate-limit on attachment after text marks partial retryable; resume sends only attachments', async () => {
+  test('rate-limit on attachment after text retries attachments without resending text', async () => {
     const h = createHarness();
     let attachmentCalls = 0;
     h.gateway.attachmentsHandler = async () => {
@@ -488,26 +594,39 @@ describe('rate limiting and partial delivery', () => {
       template: 'Chào {{ten}}',
       attachments: [{ name: 'tai-lieu.pdf', buffer: PDF_BYTES }],
     });
-    const stopped = await runToIdle(h, detail.id);
-    expect(stopped.status).toBe('rate_limited');
-    const partial = stopped.recipients[0];
-    expect(partial?.status).toBe('partial');
-    expect(partial?.textSent).toBe(true);
-    expect(partial?.attachmentsSent).toBe(false);
-    expect(partial?.retryAttachment).toBe(true);
-    expect(partial?.error).toContain('gửi tệp');
-    expect(h.gateway.calls.map((call) => call.stage)).toEqual(['text', 'attachments']);
-
-    h.advance(60_001);
-    h.service.resumeBatch(detail.id);
-    await h.service.waitForIdle(detail.id);
-    const done = h.service.getBatchDetail(detail.id);
+    const done = await runToIdle(h, detail.id);
     expect(done.status).toBe('completed');
+    expect(done.cooldownUntil).toBeNull();
     expect(done.counts.sent).toBe(1);
-    expect(h.gateway.calls.filter((call) => call.stage === 'text').length).toBe(1);
-    expect(h.gateway.calls.filter((call) => call.stage === 'attachments').length).toBe(2);
+    expect(done.counts.partial).toBe(0);
+    expect(h.gateway.calls.map((call) => call.stage)).toEqual(['text', 'attachments', 'attachments']);
     expect(done.recipients[0]?.attachmentsSent).toBe(true);
     expect(done.recipients[0]?.error).toBeNull();
+    expect(h.sleepCalls.filter((ms) => ms === 5000)).toHaveLength(1);
+  });
+
+  test('persistent rate-limit on attachments defers partial send, then fails without resending text', async () => {
+    const h = createHarness();
+    h.gateway.attachmentsHandler = async () => {
+      throw Object.assign(new Error('Vượt quá số request cho phép'), { code: 221 });
+    };
+    const detail = await setupBatch(h, {
+      rows: [',0900000001,An,Goi A'],
+      template: 'Chào {{ten}}',
+      attachments: [{ name: 'tai-lieu.pdf', buffer: PDF_BYTES }],
+    });
+    const done = await runToIdle(h, detail.id);
+    expect(done.status).toBe('completed');
+    expect(done.counts.partial).toBe(1);
+    const recipient = done.recipients[0];
+    expect(recipient?.status).toBe('partial');
+    expect(recipient?.textSent).toBe(true);
+    expect(recipient?.attachmentsSent).toBe(false);
+    expect(recipient?.retryAttachment).toBe(false);
+    expect(recipient?.error).toContain('vẫn giới hạn tần suất khi gửi tệp');
+    expect(h.gateway.calls.filter((call) => call.stage === 'text')).toHaveLength(1);
+    expect(h.gateway.calls.filter((call) => call.stage === 'attachments')).toHaveLength(8);
+    expect(h.sleepCalls.filter((ms) => ms === 5000)).toHaveLength(6);
   });
 
   test('attachment network failure after text marks partial without retrying text', async () => {
@@ -921,13 +1040,13 @@ describe('stranger resolution and friend-request batches', () => {
     if (runningError instanceof AppError) expect(runningError.status).toBe(409);
   });
 
-  test('manual send is rejected during rate-limit cooldown and allowed after cooldown', async () => {
+  test('manual send retries rate limit without a cooldown gate', async () => {
     const h = createHarness();
     h.gateway.textHandler = async () => {
       throw Object.assign(new Error('Không thể nhận tin nhắn từ bạn'), { code: 123 });
     };
     const source = await setupBatch(h, {
-      rows: ['s1,,Lạ 1,Goi A', 's2,,Lạ 2,Goi B'],
+      rows: ['s1,,Lạ 1,Goi A'],
       template: 'Chào {{ten}}',
     });
     const sourceDone = await runToIdle(h, source.id);
@@ -935,27 +1054,63 @@ describe('stranger resolution and friend-request batches', () => {
     if (!friendId) throw new Error('missing friend batch');
     h.service.setTemplate(friendId, 'Chào {{ten}}');
     h.service.updateSettings(friendId, { delayMinSec: 0, delayMaxSec: 0, pauseEvery: 10, pauseMinSec: 0 });
-    let failOnce = true;
-    h.gateway.friendRequestHandler = async (uid) => {
-      if (uid === 's1' && failOnce) {
-        failOnce = false;
-        throw Object.assign(new Error('Vượt quá số request cho phép'), { code: 221 });
-      }
+    let calls = 0;
+    h.gateway.friendRequestHandler = async () => {
+      calls++;
+      if (calls === 1) throw Object.assign(new Error('Vượt quá số request cho phép'), { code: 221 });
     };
-    const stopped = await runToIdle(h, friendId);
-    expect(stopped.status).toBe('rate_limited');
-    expect(stopped.counts.held).toBe(1);
-    const held = stopped.recipients.find((recipient) => recipient.status === 'held');
-    if (!held) throw new Error('missing held recipient');
-    const blocked = await h.service.sendFriendRequestNow(friendId, held.id).catch((err: unknown) => err);
-    expect(blocked).toBeInstanceOf(AppError);
-    if (blocked instanceof AppError) {
-      expect(blocked.status).toBe(409);
-      expect(blocked.extra?.cooldownUntil).toBe(stopped.cooldownUntil);
+    const recipientId = h.service.getBatchDetail(friendId).recipients[0]?.id;
+    if (recipientId === undefined) throw new Error('missing recipient');
+    const sent = await h.service.sendFriendRequestNow(friendId, recipientId);
+    expect(sent.status).toBe('completed');
+    expect(sent.counts.sent).toBe(1);
+    expect(calls).toBe(2);
+    expect(h.sleepCalls.filter((ms) => ms === 5000)).toHaveLength(1);
+  });
+
+  test('manual sends share the consecutive streak and rate-limited pause', async () => {
+    const h = createHarness();
+    h.gateway.textHandler = async () => {
+      throw Object.assign(new Error('Không thể nhận tin nhắn từ bạn'), { code: 123 });
+    };
+    const source = await setupBatch(h, {
+      rows: ['s1,,Lạ 1,Goi A', 's2,,Lạ 2,Goi B', 's3,,Lạ 3,Goi C'],
+      template: 'Chào {{ten}}',
+    });
+    const sourceDone = await runToIdle(h, source.id);
+    const friendId = sourceDone.friendBatchId;
+    if (!friendId) throw new Error('missing friend batch');
+    h.service.setTemplate(friendId, 'Chào {{ten}}');
+    h.service.updateSettings(friendId, { delayMinSec: 0, delayMaxSec: 0, pauseEvery: 10, pauseMinSec: 0 });
+    h.gateway.friendRequestHandler = async () => {
+      throw Object.assign(new Error('Vượt quá số request cho phép'), { code: 221 });
+    };
+    const draft = h.service.getBatchDetail(friendId);
+    for (const recipient of draft.recipients.slice(0, 2)) {
+      const after = await h.service.sendFriendRequestNow(friendId, recipient.id);
+      expect(after.status).toBe('draft');
+      const updated = after.recipients.find((item) => item.id === recipient.id);
+      expect(updated?.status).toBe('held');
+      expect(updated?.error).toContain('tạm hoãn');
     }
-    h.advance(60_001);
-    const sent = await h.service.sendFriendRequestNow(friendId, held.id);
-    expect(sent.recipients.find((recipient) => recipient.id === held.id)?.status).toBe('sent');
+    const third = draft.recipients[2];
+    if (!third) throw new Error('missing recipient');
+    const paused = await h.service.sendFriendRequestNow(friendId, third.id);
+    expect(paused.status).toBe('rate_limited');
+    expect(paused.cooldownUntil).toBe(h.now() + 60_000);
+    expect(paused.counts.held).toBe(3);
+    expect(paused.error).toContain('3 Người nhận liên tiếp');
+
+    const resumed = h.service.resumeBatch(friendId);
+    expect(resumed.status).toBe('running');
+    await h.service.waitForIdle(friendId);
+    const afterRetryPass = h.service.getBatchDetail(friendId);
+    expect(afterRetryPass.status).toBe('rate_limited');
+    expect(afterRetryPass.counts.failed).toBe(3);
+
+    const done = h.service.resumeBatch(friendId);
+    expect(done.status).toBe('completed');
+    expect(done.counts.failed).toBe(3);
   });
 
   test('pause and resume work for a friend-request batch', async () => {

@@ -14,7 +14,7 @@ Công cụ Windows chạy cục bộ để gửi tin nhắn Zalo **1-1** tới d
 - **Mẫu tin** có placeholder `{{cột}}`, giá trị mặc định `{{cột|giá trị}}` và biến thể ngẫu nhiên `{A|B|C}`.
 - **Tệp đính kèm** dùng chung cho cả Đợt gửi (ảnh, GIF, video, tệp thường) trong giới hạn `sharefile` của Zalo (Đợt kết bạn không có tệp đính kèm).
 - **Xem trước** nội dung thực tế của 5 Người nhận đầu tiên và bước xác nhận trước khi gửi.
-- Gửi tuần tự có delay ngẫu nhiên, nghỉ dài định kỳ; tự dừng khi gặp tín hiệu giới hạn tần suất.
+- Gửi tuần tự có delay ngẫu nhiên, nghỉ dài định kỳ; khi Zalo giới hạn tần suất thì thử lại 3 lần, tạm hoãn Người nhận bị giới hạn xuống cuối hàng chờ để gửi tiếp người khác, và chỉ tạm dừng đợt 15 phút khi 3 Người nhận liên tiếp vẫn bị giới hạn.
 - Lưu trạng thái từng Người nhận trong SQLite (kể cả trạng thái **Gửi một phần**); tạm dừng / tiếp tục và chạy tiếp sau khi mở lại ứng dụng mà không gửi trùng text.
 - Báo cáo trên giao diện: trạng thái từng Người nhận, lý do lỗi, tổng hợp cuối đợt và lịch sử các Đợt gửi / Đợt kết bạn đã hoàn tất; liên kết qua lại giữa Đợt gửi gốc và Đợt kết bạn.
 - Xuất kết quả đợt hiện tại ra file Excel `.xlsx` (nút **Xuất Excel** trong báo cáo, gồm sheet Tổng quan và Chi tiết từng Người nhận kèm dữ liệu gốc từ file danh sách).
@@ -142,7 +142,7 @@ Mỗi dòng là một Người nhận. Cần ít nhất một trong hai cột đ
 - Khi gửi text hoặc caption ở bước đầu tiên (chưa có nội dung nào tới người nhận) mà Zalo trả lỗi "Không thể nhận tin nhắn từ bạn", Người nhận đó được đánh dấu **Cần kết bạn**. Dòng này vẫn hiện trong báo cáo đợt gốc (kèm liên kết sang Đợt kết bạn), không tính vào số sẽ gửi và không gửi lại khi chạy tiếp; đợt gốc hoàn tất khi hết người gửi được.
 - Khi đợt gốc hoàn tất, mỗi đợt tạo một **Đợt kết bạn** nháp riêng (1-1) chứa các Người nhận **Cần kết bạn** (giữ dữ liệu cột để cá nhân hoá lời chào).
 - **Lời chào kết bạn** dùng cùng cơ chế placeholder/biến thể; kiểm tra cứng sau khi render: quá **150 ký tự** (Unicode) → Người nhận đó bị đánh dấu **Không hợp lệ** và không gửi. Không có tệp đính kèm.
-- Đợt kết bạn chạy cùng cơ chế delay/nghỉ/tạm dừng/tiếp tục/cooldown; có nút "Gửi tất cả" và nút "Kết bạn" từng dòng (khoá khi đợt đang chạy hoặc đang trong thời gian cooldown). Dòng đã gửi thành công không gửi lại; dòng lỗi gửi lại được bằng nút **Kết bạn**.
+- Đợt kết bạn chạy cùng cơ chế delay/nghỉ/tạm dừng/tiếp tục/cooldown và xử lý giới hạn tần suất; có nút "Gửi tất cả" và nút "Kết bạn" từng dòng (khoá khi đợt đang chạy). Dòng đã gửi thành công không gửi lại; dòng lỗi gửi lại được bằng nút **Kết bạn**. Nút **Kết bạn** thủ công dùng chung logic thử lại, hàng chờ sau, chuỗi 3 người liên tiếp và không bị khoá bởi thời gian cooldown.
 - Chống trùng: đối chiếu danh sách bạn bè đã đồng bộ để bỏ qua người đã là bạn; xử lý mã Zalo khi gửi lời mời: `225` = đã là bạn bè, `222` = họ đã gửi lời mời trước (tính thành công), `215` = lỗi; dedupe theo UID trong đợt.
 - Kết quả chỉ ghi "Đã gửi lời mời" hoặc "Lỗi" (không theo dõi chấp nhận kết bạn). Sau khi được chấp nhận, người đó trở thành Liên hệ đã đồng ý nhưng **không** tự động nhận Mẫu tin gốc; muốn gửi tin thì tạo Đợt gửi mới.
 
@@ -156,7 +156,10 @@ Mỗi dòng là một Người nhận. Cần ít nhất một trong hai cột đ
 ## Tốc độ, giới hạn & xử lý lỗi
 
 - Mặc định: delay ngẫu nhiên **15–30 giây** giữa các Người nhận; nghỉ **3 phút sau mỗi 25 Người nhận**; có thể chỉnh trong giao diện nhưng delay tối thiểu **10 giây**; cảnh báo khi đợt > **200 Người nhận**.
-- **Tự dừng cả đợt** khi Zalo báo giới hạn tần suất (mã `221`, "Vượt quá số request cho phép", hoặc response không có `msgId`). Đợt chuyển sang trạng thái tạm dừng do giới hạn; chỉ cho **Tiếp tục** sau tối thiểu **15 phút**.
+- **Giới hạn tần suất** (mã `221`, "Vượt quá số request cho phép", hoặc response không có `msgId`): mỗi lần gửi **thử lại 3 lần**, cách nhau **5 giây**. Nếu vẫn bị giới hạn, Người nhận đó được **tạm hoãn** (vẫn hiển thị "Chờ thử lại", ghi chú rõ trong cột Ghi chú) và xếp xuống cuối hàng chờ; đợt tiếp tục với Người nhận kế tiếp.
+  - Mỗi Người nhận có tối đa **2 lượt**: lượt chính + 1 lượt tự động ở hàng chờ sau (mỗi lượt vẫn thử lại 3 lần). Hết lượt mà vẫn bị giới hạn → **Lỗi** (hoặc **Gửi một phần** không thử lại nếu text đã tới và lỗi ở bước gửi tệp; text không bao giờ bị gửi lại).
+  - **3 Người nhận liên tiếp** dùng hết các lần thử lại mà vẫn bị giới hạn (kể cả khi đã thành Lỗi ở lượt gửi lại; cùng một người chỉ chiếm một vị trí trong chuỗi) → đợt chuyển sang **tạm dừng do giới hạn tần suất 15 phút** và chuỗi đếm lại từ đầu. Mọi kết quả không phải giới hạn tần suất, hoặc tạm dừng/tiếp tục thủ công, cũng đặt lại chuỗi.
+  - Nút **Tiếp tục** luôn bấm được khi đang tạm dừng do giới hạn: chạy tiếp ngay, bỏ qua thời gian chờ 15 phút (không tự động chạy lại sau 15 phút). Quy tắc áp dụng chung cho Đợt gửi, Đợt kết bạn và nút **Kết bạn** thủ công.
 - Lỗi "Không thể nhận tin nhắn từ bạn" ở bước gửi nội dung đầu tiên (text hoặc caption) được đánh dấu **Cần kết bạn** và chuyển sang Đợt kết bạn khi đợt gốc hoàn tất; mã `123` với thông báo khác, mã `114` và lỗi khác được đánh dấu **Lỗi** rồi tiếp tục Người nhận kế tiếp. Lỗi gửi tệp sau khi text đã tới giữ trạng thái **Gửi một phần** (không phải Cần kết bạn).
 - Lỗi mạng/timeout: tự retry **1 lần**; lỗi logic không retry.
 - Tạm dừng giữa chừng hoặc thoát ứng dụng: tiến độ được lưu; bấm **Tiếp tục** để gửi nốt, không gửi lại người đã xong.
@@ -197,7 +200,7 @@ Biến môi trường dùng cho phát triển/kiểm thử (không cần đặt 
 | `ZALOTOOL_PORT` | `43117` | Cổng HTTP local |
 | `ZALOTOOL_NO_OPEN=1` | mở trình duyệt | Không tự mở trình duyệt |
 | `ZALOTOOL_MIN_DELAY_SEC` | `10` | Hạ ngưỡng delay tối thiểu (chỉ dùng cho test/dev) |
-| `ZALOTOOL_COOLDOWN_MS` | `900000` | Thời gian chờ sau tín hiệu giới hạn tần suất |
+| `ZALOTOOL_COOLDOWN_MS` | `900000` | Thời gian chờ đề xuất (15 phút) sau khi 3 Người nhận liên tiếp vẫn bị giới hạn tần suất; chỉ là thông tin vì nút Tiếp tục bỏ qua được |
 | `ZALOTOOL_UPDATE_URL` | `zaloTool.updateUrl` | Ghi đè URL manifest cập nhật (dev/test) |
 | `ZALOTOOL_UPDATE_PUBLIC_KEY` | `zaloTool.updatePublicKey` | Ghi đè public key Ed25519 (base64 SPKI DER) |
 

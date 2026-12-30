@@ -84,8 +84,7 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
     detail.status === 'rate_limited' && detail.cooldownUntil
       ? Math.max(0, Math.ceil((detail.cooldownUntil - Date.now()) / 1000))
       : 0;
-  const manualSendLocked =
-    detail.status === 'running' || (detail.status === 'rate_limited' && cooldownRemaining > 0);
+  const manualSendLocked = detail.status === 'running';
   const linkedBatchId = isFriendRequest ? detail.sourceBatchId : detail.friendBatchId;
   const linkedBatchLabel = isFriendRequest ? 'Xem đợt gửi gốc' : 'Mở Đợt kết bạn';
 
@@ -212,10 +211,10 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={busy || cooldownRemaining > 0}
+                disabled={busy}
                 onClick={() => void runAction(() => resumeBatch(detail.id))}
               >
-                {cooldownRemaining > 0 ? `Tiếp tục sau ${formatCountdown(cooldownRemaining)}` : 'Tiếp tục'}
+                {busy ? 'Đang tiếp tục...' : 'Tiếp tục'}
               </button>
             )}
             {detail.status === 'completed' && onNewBatch && (
@@ -255,7 +254,10 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
         <Notice kind={detail.status === 'completed' ? 'info' : 'error'}>
           {detail.error}
           {detail.status === 'rate_limited' && cooldownRemaining > 0 && (
-            <> Còn khoảng <strong>{formatCountdown(cooldownRemaining)}</strong> mới có thể tiếp tục.</>
+            <>
+              {' '}Còn khoảng <strong>{formatCountdown(cooldownRemaining)}</strong> thời gian chờ đề xuất — bấm{' '}
+              <strong>Tiếp tục</strong> để chạy ngay, bỏ qua thời gian chờ.
+            </>
           )}
         </Notice>
       )}

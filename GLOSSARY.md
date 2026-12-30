@@ -59,3 +59,21 @@ _Avoid_: File, media
 **Gửi một phần (Partial Send)**:
 Trạng thái của một **Người nhận** khi text của **Mẫu tin** đã được gửi nhưng **Tệp đính kèm** chưa gửi xong; chạy tiếp chỉ gửi phần còn thiếu, không gửi lại text.
 _Avoid_: Gửi lỗi, failed (khi text đã tới)
+
+### Xử lý giới hạn tần suất
+
+**Giới hạn tần suất (Rate Limit)**:
+Tình trạng Zalo tạm thời không cho gửi hoặc không xác nhận đã gửi tin do tần suất gửi quá cao.
+_Avoid_: Bị chặn (khi không rõ là giới hạn tần suất), spam
+
+**Tạm hoãn (Deferred)**:
+Trạng thái của một **Người nhận** khi vẫn bị **Giới hạn tần suất** sau các lần thử lại; người này được xếp xuống cuối hàng chờ để thử lại sau thay vì chặn cả **Đợt gửi**.
+_Avoid_: Bỏ qua (dễ nhầm với Không hợp lệ/Trùng)
+
+**Lượt gửi lại (Retry Pass)**:
+Lần thử lại một **Người nhận** đã bị **Tạm hoãn** ở cuối hàng chờ; mỗi **Người nhận** chỉ có tối đa một **Lượt gửi lại** trong mỗi **Đợt gửi**, sau đó vẫn bị **Giới hạn tần suất** thì coi là **Lỗi** (hoặc **Gửi một phần** không thử lại nếu text đã tới).
+_Avoid_: Vòng lặp thử lại
+
+**Tạm dừng do giới hạn tần suất (Rate-Limit Pause)**:
+Trạng thái của **Đợt gửi** khi 3 **Người nhận** liên tiếp dùng hết các lần thử lại mà vẫn bị **Giới hạn tần suất** (mỗi người chỉ chiếm một vị trí trong chuỗi). Đợt dừng 15 phút nhưng người dùng có thể bấm **Tiếp tục** để chạy ngay, bỏ qua thời gian chờ.
+_Avoid_: Khóa tài khoản

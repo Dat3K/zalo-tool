@@ -25,6 +25,7 @@ export interface UpdateState {
   publishedAt: string | null;
   progress: UpdateProgress | null;
   downloadedBytes: number | null;
+  downloadMode: 'full' | 'patch' | null;
   signatureVerified: boolean;
   error: string | null;
   checkedAt: number | null;

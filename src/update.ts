@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { UpdateProgress, UpdateState } from '../shared/types';
 import { AppError } from './appError';
+import { applyDeltaPatchToFile, parsePatchHeader } from './patch';
 
 const MAX_MANIFEST_BYTES = 64 * 1024;
+const MAX_PATCHES_PER_MANIFEST = 16;
 const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 const MANIFEST_TIMEOUT_MS = 10_000;
 const DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
@@ -12,6 +14,14 @@ const VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+export interface UpdatePatch {
+  fromVersion: string;
+  fromSha256: string;
+  url: string;
+  sha256: string;
+  size: number;
+}
 
 export interface UpdateManifest {
   version: string;
@@ -21,6 +31,8 @@ export interface UpdateManifest {
   notes: string | null;
   publishedAt: string | null;
   signature: string | null;
+  patches: UpdatePatch[];
+  patchesSignature: string | null;
 }
 
 export interface ApplyUpdateScriptParams {
@@ -89,6 +101,32 @@ export function updateSignaturePayload(
   ].join('\n');
 }
 
+export function updatePatchesSignaturePayload(
+  manifest: Pick<UpdateManifest, 'version' | 'sha256' | 'size' | 'patches'>,
+): string {
+  const lines = [
+    'zalo-tool-update-patches-v1',
+    manifest.version,
+    manifest.sha256,
+    String(manifest.size),
+  ];
+  const patches = [...manifest.patches].sort((left, right) => {
+    if (left.fromVersion !== right.fromVersion) return left.fromVersion < right.fromVersion ? -1 : 1;
+    if (left.fromSha256 !== right.fromSha256) return left.fromSha256 < right.fromSha256 ? -1 : 1;
+    return 0;
+  });
+  for (const patch of patches) {
+    lines.push(
+      patch.fromVersion,
+      patch.fromSha256,
+      patch.url,
+      patch.sha256,
+      String(patch.size),
+    );
+  }
+  return lines.join('\n');
+}
+
 function isLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   return host === '127.0.0.1' || host === 'localhost' || host === '::1';
@@ -107,6 +145,36 @@ function validateUpdateUrl(raw: string, label: string): URL {
   if (url.protocol === 'https:') return url;
   if (url.protocol === 'http:' && isLoopbackHost(url.hostname)) return url;
   throw new Error(`${label} phải dùng HTTPS.`);
+}
+
+function parsePatchEntry(raw: unknown, targetVersion: string): UpdatePatch {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error('Bản vá trong manifest không hợp lệ.');
+  }
+  const data = raw as Record<string, unknown>;
+  const fromVersion = typeof data.fromVersion === 'string' ? data.fromVersion.trim() : '';
+  if (!VERSION_PATTERN.test(fromVersion)) {
+    throw new Error('Phiên bản nguồn của bản vá không hợp lệ.');
+  }
+  if (compareVersions(fromVersion, targetVersion) >= 0) {
+    throw new Error('Phiên bản nguồn của bản vá phải nhỏ hơn phiên bản đích.');
+  }
+  const fromSha256 = typeof data.fromSha256 === 'string' ? data.fromSha256.trim().toLowerCase() : '';
+  if (!SHA256_PATTERN.test(fromSha256)) {
+    throw new Error('Mã SHA-256 tệp gốc của bản vá không hợp lệ.');
+  }
+  const url = typeof data.url === 'string' ? data.url.trim() : '';
+  if (!url) throw new Error('Thiếu đường dẫn tải bản vá.');
+  validateUpdateUrl(url, 'Đường dẫn tải bản vá');
+  const sha256 = typeof data.sha256 === 'string' ? data.sha256.trim().toLowerCase() : '';
+  if (!SHA256_PATTERN.test(sha256)) {
+    throw new Error('Mã SHA-256 của bản vá trong manifest không hợp lệ.');
+  }
+  const size = data.size;
+  if (typeof size !== 'number' || !Number.isInteger(size) || size <= 0 || size > MAX_ARTIFACT_BYTES) {
+    throw new Error('Kích thước bản vá trong manifest không hợp lệ.');
+  }
+  return { fromVersion, fromSha256, url, sha256, size };
 }
 
 function parseManifest(raw: unknown, publicKey: string | null): UpdateManifest {
@@ -155,12 +223,22 @@ function parseManifest(raw: unknown, publicKey: string | null): UpdateManifest {
     signature = data.signature.trim();
   }
 
-  const manifest: UpdateManifest = { version, url, sha256, size, notes, publishedAt, signature };
+  const manifest: UpdateManifest = {
+    version,
+    url,
+    sha256,
+    size,
+    notes,
+    publishedAt,
+    signature,
+    patches: [],
+    patchesSignature: null,
+  };
+  let verificationKey: KeyObject | null = null;
   if (publicKey) {
     if (!signature) throw new Error('Manifest cập nhật thiếu chữ ký số.');
-    let key: KeyObject;
     try {
-      key = crypto.createPublicKey({ key: Buffer.from(publicKey, 'base64'), format: 'der', type: 'spki' });
+      verificationKey = crypto.createPublicKey({ key: Buffer.from(publicKey, 'base64'), format: 'der', type: 'spki' });
     } catch {
       throw new Error('Khóa công khai cập nhật không hợp lệ.');
     }
@@ -169,13 +247,52 @@ function parseManifest(raw: unknown, publicKey: string | null): UpdateManifest {
       valid = crypto.verify(
         null,
         Buffer.from(updateSignaturePayload(manifest), 'utf8'),
-        key,
+        verificationKey,
         Buffer.from(signature, 'base64'),
       );
     } catch {
       valid = false;
     }
     if (!valid) throw new Error('Chữ ký số của manifest cập nhật không hợp lệ.');
+  }
+
+  if (data.patches !== undefined && data.patches !== null) {
+    if (!Array.isArray(data.patches)) throw new Error('Danh sách bản vá trong manifest không hợp lệ.');
+    if (data.patches.length > MAX_PATCHES_PER_MANIFEST) throw new Error('Danh sách bản vá trong manifest quá nhiều.');
+    const seenVersions = new Set<string>();
+    for (const rawPatch of data.patches) {
+      const patch = parsePatchEntry(rawPatch, version);
+      if (seenVersions.has(patch.fromVersion)) {
+        throw new Error('Danh sách bản vá trong manifest bị trùng phiên bản nguồn.');
+      }
+      seenVersions.add(patch.fromVersion);
+      manifest.patches.push(patch);
+    }
+  }
+
+  if (data.patchesSignature !== undefined && data.patchesSignature !== null) {
+    if (typeof data.patchesSignature !== 'string' || manifest.patches.length === 0) {
+      throw new Error('Chữ ký danh sách bản vá trong manifest không hợp lệ.');
+    }
+    manifest.patchesSignature = data.patchesSignature.trim() || null;
+  }
+
+  if (verificationKey && manifest.patches.length > 0) {
+    if (!manifest.patchesSignature) {
+      throw new Error('Manifest cập nhật thiếu chữ ký số cho danh sách bản vá.');
+    }
+    let valid = false;
+    try {
+      valid = crypto.verify(
+        null,
+        Buffer.from(updatePatchesSignaturePayload(manifest), 'utf8'),
+        verificationKey,
+        Buffer.from(manifest.patchesSignature, 'base64'),
+      );
+    } catch {
+      valid = false;
+    }
+    if (!valid) throw new Error('Chữ ký số của danh sách bản vá trong manifest cập nhật không hợp lệ.');
   }
   return manifest;
 }
@@ -346,11 +463,13 @@ export class UpdateManager {
   private publishedAt: string | null = null;
   private progress: UpdateProgress | null = null;
   private downloadedBytes: number | null = null;
+  private downloadMode: UpdateState['downloadMode'] = null;
   private signatureVerified = false;
   private error: string | null = null;
   private checkedAt: number | null = null;
   private manifest: UpdateManifest | null = null;
   private checkInFlight: Promise<UpdateState> | null = null;
+  private currentExeSha256: Promise<string | null> | null = null;
   private installStarting = false;
 
   constructor(options: UpdateManagerOptions) {
@@ -381,6 +500,7 @@ export class UpdateManager {
       publishedAt: this.publishedAt,
       progress: this.progress ? { ...this.progress } : null,
       downloadedBytes: this.downloadedBytes,
+      downloadMode: this.downloadMode,
       signatureVerified: this.signatureVerified,
       error: this.error,
       checkedAt: this.checkedAt,
@@ -415,6 +535,7 @@ export class UpdateManager {
         this.publishedAt = null;
         this.progress = null;
         this.downloadedBytes = null;
+        this.downloadMode = null;
         this.signatureVerified = false;
         this.error = null;
         this.status = 'up_to_date';
@@ -428,6 +549,7 @@ export class UpdateManager {
       this.publishedAt = manifest.publishedAt;
       this.signatureVerified = Boolean(this.publicKey);
       this.progress = null;
+      this.downloadMode = null;
       this.error = null;
       this.cleanupArtifacts(manifest.version);
 
@@ -447,6 +569,7 @@ export class UpdateManager {
       this.publishedAt = null;
       this.progress = null;
       this.downloadedBytes = null;
+      this.downloadMode = null;
       this.signatureVerified = false;
       if (silent) {
         this.status = 'idle';
@@ -505,40 +628,93 @@ export class UpdateManager {
     this.status = 'downloading';
     this.error = null;
     this.downloadedBytes = null;
+    this.downloadMode = null;
     this.progress = { receivedBytes: 0, totalBytes: manifest.size };
     void this.performDownload(manifest);
     return this.getState();
   }
 
+  private async selectPatch(manifest: UpdateManifest): Promise<UpdatePatch | null> {
+    const candidate = manifest.patches.find((patch) => patch.fromVersion === this.currentVersion);
+    if (!candidate) return null;
+    if (!this.currentExeSha256) {
+      this.currentExeSha256 = sha256File(this.exePath).catch(() => null);
+    }
+    const digest = await this.currentExeSha256;
+    return digest === candidate.fromSha256 ? candidate : null;
+  }
+
+  private cleanupDownloadTemps(manifest: UpdateManifest): void {
+    const base = path.join(this.updateDir, `${this.artifactBaseName}-${manifest.version}`);
+    for (const suffix of ['.exe.part', '.patch.part']) {
+      try {
+        fs.rmSync(`${base}${suffix}`, { force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+  }
+
   private async performDownload(manifest: UpdateManifest): Promise<void> {
-    const artifact = this.artifactPath(manifest.version);
-    const partPath = `${artifact}.part`;
+    const patch = await this.selectPatch(manifest);
+    if (patch) {
+      this.downloadMode = 'patch';
+      this.progress = { receivedBytes: 0, totalBytes: patch.size };
+      try {
+        await this.performPatchDownload(manifest, patch);
+        return;
+      } catch {
+        this.cleanupDownloadTemps(manifest);
+        this.progress = { receivedBytes: 0, totalBytes: manifest.size };
+        this.downloadedBytes = null;
+      }
+    }
+    try {
+      await this.performFullDownload(manifest);
+    } catch (err) {
+      this.cleanupDownloadTemps(manifest);
+      this.progress = null;
+      this.downloadedBytes = null;
+      this.downloadMode = null;
+      this.error = errorMessage(err);
+      this.status = 'error';
+    }
+  }
+
+  private async downloadResource(
+    rawUrl: string,
+    destPath: string,
+    expectedSize: number,
+    expectedSha256: string,
+    urlLabel: string,
+    subject: string,
+  ): Promise<void> {
+    const url = validateUpdateUrl(rawUrl, urlLabel);
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+    } catch (err) {
+      if (isTimeoutError(err)) throw new Error(`Hết thời gian tải ${subject}.`);
+      throw new Error(`Không tải được ${subject}: ${errorMessage(err)}`);
+    }
+    if (!response.ok) throw new Error(`Tải ${subject} thất bại (HTTP ${response.status}).`);
+    if (response.url) validateUpdateUrl(response.url, urlLabel);
+    if (!response.body) throw new Error('Máy chủ cập nhật không trả về dữ liệu.');
+
+    fs.mkdirSync(this.updateDir, { recursive: true });
+    try {
+      fs.rmSync(destPath, { force: true });
+    } catch {
+      // A stale partial file is overwritten below.
+    }
     let fd: number | null = null;
     try {
-      const url = validateUpdateUrl(manifest.url, 'Đường dẫn tải bản cập nhật');
-      let response: Response;
-      try {
-        response = await this.fetchImpl(url.toString(), {
-          method: 'GET',
-          redirect: 'follow',
-          signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-          headers: { 'Cache-Control': 'no-cache' },
-        });
-      } catch (err) {
-        if (isTimeoutError(err)) throw new Error('Hết thời gian tải bản cập nhật.');
-        throw new Error(`Không tải được bản cập nhật: ${errorMessage(err)}`);
-      }
-      if (!response.ok) throw new Error(`Tải bản cập nhật thất bại (HTTP ${response.status}).`);
-      if (response.url) validateUpdateUrl(response.url, 'Đường dẫn tải bản cập nhật');
-      if (!response.body) throw new Error('Máy chủ cập nhật không trả về dữ liệu.');
-
-      fs.mkdirSync(this.updateDir, { recursive: true });
-      try {
-        fs.rmSync(partPath, { force: true });
-      } catch {
-        // A stale partial file is overwritten below.
-      }
-      fd = fs.openSync(partPath, 'w');
+      fd = fs.openSync(destPath, 'w');
       const reader = response.body.getReader();
       const hash = crypto.createHash('sha256');
       let received = 0;
@@ -547,36 +723,26 @@ export class UpdateManager {
         if (done) break;
         if (!value || value.byteLength === 0) continue;
         received += value.byteLength;
-        if (received > manifest.size) {
+        if (received > expectedSize) {
           await reader.cancel();
-          throw new Error('Tệp cập nhật lớn hơn kích thước công bố.');
+          throw new Error(`Tệp ${subject} lớn hơn kích thước công bố.`);
         }
         hash.update(value);
         let offset = 0;
         while (offset < value.byteLength) {
           offset += fs.writeSync(fd, value, offset, value.byteLength - offset);
         }
-        this.progress = { receivedBytes: received, totalBytes: manifest.size };
+        this.progress = { receivedBytes: received, totalBytes: expectedSize };
       }
-      if (received !== manifest.size) {
-        throw new Error(`Tệp cập nhật không đủ kích thước (${received}/${manifest.size} byte).`);
+      if (received !== expectedSize) {
+        throw new Error(`Tệp ${subject} không đủ kích thước (${received}/${expectedSize} byte).`);
       }
       const digest = hash.digest('hex');
-      if (digest !== manifest.sha256) {
-        throw new Error('Mã kiểm tra SHA-256 không khớp. Đã huỷ tệp tải về.');
+      if (digest !== expectedSha256) {
+        throw new Error(`Mã kiểm tra SHA-256 của ${subject} không khớp. Đã huỷ tệp tải về.`);
       }
       fs.closeSync(fd);
       fd = null;
-      try {
-        fs.rmSync(artifact, { force: true });
-      } catch {
-        // The rename below fails if the existing artifact cannot be replaced.
-      }
-      fs.renameSync(partPath, artifact);
-      this.progress = null;
-      this.downloadedBytes = manifest.size;
-      this.error = null;
-      this.status = 'ready';
     } catch (err) {
       if (fd !== null) {
         try {
@@ -586,15 +752,92 @@ export class UpdateManager {
         }
       }
       try {
-        fs.rmSync(partPath, { force: true });
+        fs.rmSync(destPath, { force: true });
       } catch {
         // Best-effort cleanup.
       }
-      this.progress = null;
-      this.downloadedBytes = null;
-      this.error = errorMessage(err);
-      this.status = 'error';
+      throw err;
     }
+  }
+
+  private async performFullDownload(manifest: UpdateManifest): Promise<void> {
+    const artifact = this.artifactPath(manifest.version);
+    const partPath = `${artifact}.part`;
+    this.downloadMode = 'full';
+    await this.downloadResource(
+      manifest.url,
+      partPath,
+      manifest.size,
+      manifest.sha256,
+      'Đường dẫn tải bản cập nhật',
+      'bản cập nhật',
+    );
+    try {
+      fs.rmSync(artifact, { force: true });
+    } catch {
+      // The rename below fails if the existing artifact cannot be replaced.
+    }
+    fs.renameSync(partPath, artifact);
+    this.progress = null;
+    this.downloadedBytes = manifest.size;
+    this.error = null;
+    this.status = 'ready';
+  }
+
+  private async performPatchDownload(manifest: UpdateManifest, patch: UpdatePatch): Promise<void> {
+    const artifact = this.artifactPath(manifest.version);
+    const partPath = `${artifact}.part`;
+    const patchPartPath = path.join(this.updateDir, `${this.artifactBaseName}-${manifest.version}.patch.part`);
+    await this.downloadResource(
+      patch.url,
+      patchPartPath,
+      patch.size,
+      patch.sha256,
+      'Đường dẫn tải bản vá',
+      'bản vá',
+    );
+    const patchBytes = fs.readFileSync(patchPartPath);
+    const header = parsePatchHeader(patchBytes);
+    if (
+      header.oldSha256 !== patch.fromSha256 ||
+      header.newSha256 !== manifest.sha256 ||
+      header.newSize !== manifest.size
+    ) {
+      throw new Error('Bản vá không khớp thông tin cập nhật.');
+    }
+    try {
+      fs.rmSync(partPath, { force: true });
+    } catch {
+      // The patch apply step overwrites the temporary file.
+    }
+    await applyDeltaPatchToFile(this.exePath, patchBytes, partPath);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(partPath);
+    } catch {
+      throw new Error('Không tạo được tệp cập nhật từ bản vá.');
+    }
+    if (!stat.isFile() || stat.size !== manifest.size) {
+      throw new Error('Tệp cập nhật từ bản vá không đúng kích thước.');
+    }
+    if ((await sha256File(partPath)) !== manifest.sha256) {
+      throw new Error('Tệp cập nhật từ bản vá không khớp SHA-256.');
+    }
+    try {
+      fs.rmSync(artifact, { force: true });
+    } catch {
+      // The rename below fails if the existing artifact cannot be replaced.
+    }
+    fs.renameSync(partPath, artifact);
+    try {
+      fs.rmSync(patchPartPath, { force: true });
+    } catch {
+      // Best-effort cleanup.
+    }
+    this.progress = null;
+    this.downloadedBytes = manifest.size;
+    this.error = null;
+    this.status = 'ready';
   }
 
   private artifactPath(version: string): string {
@@ -635,7 +878,7 @@ export class UpdateManager {
     const keepName = keepVersion ? `${this.artifactBaseName}-${keepVersion}.exe` : null;
     for (const name of names) {
       if (name === keepName) continue;
-      if (/^zalo-tool-\d+\.\d+\.\d+\.exe(?:\.part)?$/.test(name)) {
+      if (/^zalo-tool-\d+\.\d+\.\d+\.(?:exe|patch)(?:\.part)?$/.test(name)) {
         try {
           fs.rmSync(path.join(this.updateDir, name), { force: true });
         } catch {
@@ -711,6 +954,7 @@ export class UpdateManager {
       // Best-effort cleanup.
     }
     this.downloadedBytes = null;
+    this.downloadMode = null;
     this.error = null;
     this.status = 'available';
     throw new AppError(409, message);

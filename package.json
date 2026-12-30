@@ -1,6 +1,6 @@
 {
   "name": "zalo-tool",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
   "description": "Công cụ gửi tin nhắn Zalo 1-1 hàng loạt có cá nhân hoá và biến thể nội dung",

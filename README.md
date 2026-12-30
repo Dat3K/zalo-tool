@@ -17,7 +17,7 @@ Công cụ Windows chạy cục bộ để gửi tin nhắn Zalo **1-1** tới d
 - Gửi tuần tự có delay ngẫu nhiên, nghỉ dài định kỳ; tự dừng khi gặp tín hiệu giới hạn tần suất.
 - Lưu trạng thái từng Người nhận trong SQLite (kể cả trạng thái **Gửi một phần**); tạm dừng / tiếp tục và chạy tiếp sau khi mở lại ứng dụng mà không gửi trùng text.
 - Báo cáo trên giao diện: trạng thái từng Người nhận, lý do lỗi, tổng hợp cuối đợt và lịch sử các Đợt gửi / Đợt kết bạn đã hoàn tất; liên kết qua lại giữa Đợt gửi gốc và Đợt kết bạn.
-- Tự kiểm tra bản cập nhật qua manifest HTTPS, tải bản mới có xác minh SHA-256/chữ ký Ed25519, tự thay tệp và khởi động lại (khôi phục bản cũ nếu bản mới lỗi).
+- Tự kiểm tra bản cập nhật qua manifest HTTPS, tải bản mới có xác minh SHA-256/chữ ký Ed25519 (ưu tiên bản vá delta nhỏ, tự chuyển sang tải đầy đủ nếu không có/lỗi), tự thay tệp và khởi động lại (khôi phục bản cũ nếu bản mới lỗi).
 
 ## Chạy bản `.exe`
 
@@ -32,7 +32,9 @@ Yêu cầu: **Windows x64**. Không cần cài Bun, Node hay Chrome; chỉ cần
 ## Cập nhật ứng dụng
 
 - Khi bản `.exe` đã cấu hình nguồn cập nhật, ứng dụng kiểm tra manifest một lần lúc khởi động (chạy nền, không chặn giao diện); nút **Kiểm tra cập nhật** nằm ở chân trang.
-- Luồng cập nhật: manifest báo bản mới → **Tải bản mới** (hiện tiến độ, tải vào `data/updates/`, kiểm tra kích thước + SHA-256, xác minh chữ ký Ed25519 nếu có khóa) → **Cập nhật & khởi động lại** (tạm dừng đợt gửi đang chạy, tắt ứng dụng, helper PowerShell chờ tiến trình thoát, đổi tệp cũ thành `<tên-exe>.old`, thay tệp mới rồi khởi động lại).
+- Luồng cập nhật: manifest báo bản mới → **Tải bản mới** (hiện tiến độ, tải vào `data/updates/`) → **Cập nhật & khởi động lại** (tạm dừng đợt gửi đang chạy, tắt ứng dụng, helper PowerShell chờ tiến trình thoát, đổi tệp cũ thành `<tên-exe>.old`, thay tệp mới rồi khởi động lại).
+- Cập nhật delta: nếu manifest có mục `patches` khớp phiên bản hiện tại **và** SHA-256 của file `.exe` đang chạy, ứng dụng chỉ tải bản vá (thường vài chục–vài trăm KB thay vì ~117 MB), kiểm tra SHA-256 của bản vá, áp bản vá lên `.exe` hiện tại (định dạng `ZTPATCH1`) rồi kiểm tra SHA-256 + kích thước của `.exe` mới theo manifest đã ký. Nếu không có bản vá khớp, bản vá tải/áp lỗi hoặc `.exe` hiện tại bị chỉnh sửa, ứng dụng tự động chuyển sang tải đầy đủ `.exe` và vẫn kiểm tra SHA-256 + chữ ký như cũ.
+- Bản `.exe` cũ hơn bản đầu tiên hỗ trợ bản vá sẽ bỏ qua trường `patches` (chữ ký manifest cũ vẫn hợp lệ) và tải đầy đủ một lần; các bản sau đó dùng được bản vá.
 - Nếu bản mới thoát ngay sau khi khởi động (ví dụ tệp lỗi hoặc thiếu quyền ghi), helper tự khôi phục bản cũ và mở lại. Log ghi tại `data/updates/apply-update.log`.
 - Dữ liệu trong `data/` được giữ nguyên. Bản `.old` được dọn 10 giây sau khi bản mới khởi động thành công. Thư mục chứa `.exe` phải ghi được (không đặt trong `Program Files`).
 - Chạy bằng `bun run start` (không phải bản `.exe`) vẫn kiểm tra/tải được nhưng không tự thay tệp; nút cập nhật bị ẩn kèm giải thích.
@@ -64,12 +66,25 @@ Manifest (`latest.json`):
   "size": 117651456,
   "notes": "Mô tả thay đổi",
   "publishedAt": "2026-12-29T08:00:00.000Z",
+  "patches": [
+    {
+      "fromVersion": "1.1.0",
+      "fromSha256": "<SHA-256 của zalo-tool.exe bản 1.1.0>",
+      "url": "https://example.com/zalo-tool/zalo-tool-1.1.0-to-1.2.0.patch",
+      "sha256": "<64 ký tự hex của tệp bản vá>",
+      "size": 83421
+    }
+  ],
+  "patchesSignature": "<base64 Ed25519>",
   "signature": "<base64 Ed25519>"
 }
 ```
 
 - `version` dạng `x.y.z`, phải lớn hơn phiên bản hiện tại để có cập nhật; `size` là số byte; `notes`, `publishedAt`, `signature` có thể bỏ nếu không dùng khóa ký.
-- Chữ ký là Ed25519 trên payload canonical (các dòng nối bằng `\n`, không có `\n` cuối): `zalo-tool-update-v1`, `version`, `url`, `sha256`, `size`, `notes` (hoặc rỗng), `publishedAt` (hoặc rỗng). `bun run make-manifest` tự tạo chữ ký đúng định dạng.
+- `signature` là Ed25519 trên payload canonical của manifest (các dòng nối bằng `\n`, không có `\n` cuối): `zalo-tool-update-v1`, `version`, `url`, `sha256`, `size`, `notes` (hoặc rỗng), `publishedAt` (hoặc rỗng). Payload này giữ nguyên để tương thích với bản `.exe` cũ (bản cũ bỏ qua `patches`).
+- `patches` (tuỳ chọn, tối đa 16 mục, mỗi `fromVersion` một mục) liệt kê bản vá từ bản cũ lên bản trong manifest; `fromVersion` phải nhỏ hơn `version`.
+- Nếu có `updatePublicKey` và manifest có `patches`, **bắt buộc** có `patchesSignature`: Ed25519 trên payload canonical `zalo-tool-update-patches-v1`, `version`, `sha256`, `size`, rồi với từng bản vá đã sắp xếp theo `fromVersion`: `fromVersion`, `fromSha256`, `url`, `sha256`, `size` (mỗi giá trị một dòng). `bun run make-manifest` tự tạo cả hai chữ ký.
+- Bản vá dùng định dạng nhị phân `ZTPATCH1` (lệnh COPY từ `.exe` cũ + ADD dữ liệu nén deflate); khi áp dụng, ứng dụng kiểm tra SHA-256 file gốc, SHA-256 bản vá, SHA-256 và kích thước file đích.
 
 Quy trình phát hành:
 
@@ -85,9 +100,17 @@ bun run build:exe
 ZALOTOOL_UPDATE_SIGNING_KEY="<PRIVATE KEY base64>" bun run make-manifest -- \
   --url "https://example.com/zalo-tool/zalo-tool.exe" \
   --notes "Mô tả thay đổi"
+
+# Tạo kèm bản vá từ bản cũ (lặp lại --patch cho từng phiên bản cũ muốn hỗ trợ)
+# cú pháp: --patch "<fromVersion>|<đường dẫn exe cũ>|<url bản vá>"
+# make-manifest ghi bản vá ra dist/zalo-tool-<fromVersion>-to-<version>.patch
+ZALOTOOL_UPDATE_SIGNING_KEY="<PRIVATE KEY base64>" bun run make-manifest -- \
+  --url "https://example.com/zalo-tool/zalo-tool.exe" \
+  --patch "1.1.0|.tmp/old/zalo-tool-1.1.0.exe|https://example.com/zalo-tool/zalo-tool-1.1.0-to-1.2.0.patch" \
+  --notes "Mô tả thay đổi"
 ```
 
-Sau đó upload `dist/zalo-tool.exe` và `dist/latest.json` lên host HTTPS. Có thể đổi tệp vào `--file`/`--out` hoặc version vào `--version` nếu cần. Trên PowerShell, đặt khóa bằng `$env:ZALOTOOL_UPDATE_SIGNING_KEY="..."` trước khi chạy lệnh.
+Sau đó upload `dist/zalo-tool.exe`, các tệp bản vá `dist/zalo-tool-*-to-*.patch` và `dist/latest.json` lên host HTTPS. Có thể đổi tệp vào `--file`/`--out` hoặc version vào `--version` nếu cần. Trên PowerShell, đặt khóa bằng `$env:ZALOTOOL_UPDATE_SIGNING_KEY="..."` trước khi chạy lệnh.
 
 ## Định dạng file danh sách
 
@@ -144,7 +167,7 @@ Mỗi dòng là một Người nhận. Cần ít nhất một trong hai cột đ
   - `app.db` (SQLite): Đợt gửi, Đợt kết bạn, Người nhận, trạng thái, tệp đính kèm.
   - `credentials.json`: phiên đăng nhập Zalo đã lưu (cookie, imei, userAgent). **Không được chia sẻ thư mục `data/`** vì file này tương đương quyền truy cập tài khoản Zalo. Dùng **Đăng xuất** trong giao diện để xoá phiên.
   - `batches/<id>/attachments/`: bản sao tệp đính kèm của Đợt gửi.
-  - `updates/`: bản cập nhật đã tải (`zalo-tool-<version>.exe`), script tạm `apply-update.ps1`, `launch-apply-update.cmd` và log `apply-update.log`.
+  - `updates/`: bản cập nhật đã tải (`zalo-tool-<version>.exe`), tệp tạm của quá trình tải/vá (`.part`), script tạm `apply-update.ps1`, `launch-apply-update.cmd` và log `apply-update.log`.
 - Server chỉ nghe `127.0.0.1`, kiểm tra `Host`/`Origin`; khi đã cấu hình `zaloTool.updateUrl`, ứng dụng gửi request GET tới máy chủ cập nhật (không gửi dữ liệu Người nhận hay phiên Zalo); ngoài ra chỉ có request tới Zalo khi đăng nhập/gửi tin.
 - Không có báo cáo xuất file CSV; báo cáo hiển thị trên giao diện.
 
@@ -160,7 +183,7 @@ bun run dev:ui         # (tuỳ chọn) Vite dev server, proxy /api -> 127.0.0.1
 bun run start          # chạy server dev tại http://127.0.0.1:43117
 bun run build:ui       # build giao diện vào web-dist/
 bun run build:exe      # build UI + đóng gói dist/zalo-tool.exe
-bun run make-manifest -- --url "https://..." --notes "..."  # tạo manifest cập nhật (tuỳ chọn --file/--out)
+bun run make-manifest -- --url "https://..." --notes "..."  # tạo manifest cập nhật (tuỳ chọn --file/--out/--patch)
 bun run verify         # typecheck + test
 ```
 

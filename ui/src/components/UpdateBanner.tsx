@@ -62,7 +62,11 @@ export function UpdateBanner({ update, busy, onCheck, onDownload, onInstall }: U
       <div className="notice notice-info update-banner">
         <div className="update-row">
           <div className="update-copy">
-            <strong>Đang tải bản cập nhật v{update.latestVersion}...</strong>
+            <strong>
+              {update.downloadMode === 'patch'
+                ? `Đang tải bản vá cho v${update.latestVersion}...`
+                : `Đang tải bản cập nhật v${update.latestVersion}...`}
+            </strong>
             <p>
               {formatBytes(received)} / {formatBytes(total)} ({percent}%)
             </p>

@@ -6,11 +6,14 @@ import path from 'node:path';
 import type { AppStateResponse, UpdateState } from '../shared/types';
 import { createApp } from '../src/app';
 import { AppError } from '../src/appError';
+import { createDeltaPatch } from '../src/patch';
 import {
   UpdateManager,
   compareVersions,
   renderApplyUpdateScript,
+  updatePatchesSignaturePayload,
   updateSignaturePayload,
+  type UpdatePatch,
   type UpdateSpawnContext,
 } from '../src/update';
 
@@ -104,6 +107,49 @@ function makeManifest(
   privateKey?: KeyObject,
 ): Record<string, unknown> {
   return signManifest({ notes: null, publishedAt: null, ...fields }, privateKey);
+}
+
+function addPatches(
+  manifest: Record<string, unknown>,
+  patches: UpdatePatch[],
+  privateKey?: KeyObject,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...manifest, patches };
+  if (privateKey) {
+    const payload = updatePatchesSignaturePayload({
+      version: manifest.version as string,
+      sha256: manifest.sha256 as string,
+      size: manifest.size as number,
+      patches,
+    });
+    next.patchesSignature = crypto.sign(null, Buffer.from(payload, 'utf8'), privateKey).toString('base64');
+  }
+  return next;
+}
+
+function recordRequests(): { urls: string[]; fetchImpl: (input: string | URL | Request) => Promise<Response> } {
+  const urls: string[] = [];
+  return {
+    urls,
+    fetchImpl: (input) => {
+      urls.push(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+      return fetch(input);
+    },
+  };
+}
+
+function pseudoRandomBytes(length: number, seed: number): Buffer {
+  const bytes = Buffer.alloc(length);
+  let state = seed >>> 0 || 1;
+  for (let index = 0; index < length; index++) {
+    state ^= state << 13;
+    state >>>= 0;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    state >>>= 0;
+    bytes[index] = state & 0xff;
+  }
+  return bytes;
 }
 
 async function waitForUpdate(
@@ -477,6 +523,311 @@ describe('update versioning and manifest', () => {
     } finally {
       app.close();
     }
+  });
+});
+
+describe('update delta patches', () => {
+  test('verifies the signed patch list while keeping the legacy manifest signature', async () => {
+    const feed = startFeed();
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const publicKeyBase64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const artifactBytes = Buffer.from('new-artifact');
+    const oldBytes = Buffer.from('old-artifact');
+    const baseManifest = makeManifest(
+      {
+        version: '2.0.0',
+        url: `${feed.baseUrl}/zalo-tool.exe`,
+        sha256: sha256Hex(artifactBytes),
+        size: artifactBytes.byteLength,
+      },
+      privateKey,
+    );
+    const patch: UpdatePatch = {
+      fromVersion: '1.0.0',
+      fromSha256: sha256Hex(oldBytes),
+      url: `${feed.baseUrl}/zalo-tool-1.0.0-to-2.0.0.patch`,
+      sha256: 'a'.repeat(64),
+      size: 120,
+    };
+    const manifest = addPatches(baseManifest, [patch], privateKey);
+    setRoute(feed, '/latest.json', JSON.stringify(manifest), 'application/json');
+
+    const manager = new UpdateManager({
+      dataDir: makeTempDir(),
+      currentVersion: '1.0.0',
+      manifestUrl: `${feed.baseUrl}/latest.json`,
+      publicKey: publicKeyBase64,
+    });
+    const accepted = await manager.check();
+    expect(accepted.status).toBe('available');
+    expect(accepted.signatureVerified).toBe(true);
+
+    const tampered = { ...manifest, patches: [{ ...patch, url: `${feed.baseUrl}/evil.patch` }] };
+    setRoute(feed, '/latest.json', JSON.stringify(tampered), 'application/json');
+    const rejectedPatch = await manager.check();
+    expect(rejectedPatch.status).toBe('error');
+    expect(rejectedPatch.error?.toLowerCase()).toContain('chữ ký');
+
+    const missingSignature = addPatches(baseManifest, [patch]);
+    setRoute(feed, '/latest.json', JSON.stringify(missingSignature), 'application/json');
+    const rejectedMissing = await manager.check();
+    expect(rejectedMissing.status).toBe('error');
+    expect(rejectedMissing.error?.toLowerCase()).toContain('chữ ký');
+
+    const insecurePatch = addPatches(
+      baseManifest,
+      [{ ...patch, url: 'http://example.com/zalo-tool.patch' }],
+      privateKey,
+    );
+    setRoute(feed, '/latest.json', JSON.stringify(insecurePatch), 'application/json');
+    const rejectedInsecure = await manager.check();
+    expect(rejectedInsecure.status).toBe('error');
+    expect(rejectedInsecure.error).toContain('HTTPS');
+
+    const futureSource = addPatches(baseManifest, [{ ...patch, fromVersion: '2.0.0' }], privateKey);
+    setRoute(feed, '/latest.json', JSON.stringify(futureSource), 'application/json');
+    const rejectedSource = await manager.check();
+    expect(rejectedSource.status).toBe('error');
+    expect(rejectedSource.error?.toLowerCase()).toContain('phiên bản nguồn');
+  });
+
+  test('downloads and applies a signed delta patch without fetching the full executable', async () => {
+    const feed = startFeed();
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const publicKeyBase64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const oldExe = pseudoRandomBytes(300_000, 111);
+    const newExe = Buffer.concat([
+      oldExe.subarray(0, 100_000),
+      Buffer.from('new-code-payload'),
+      oldExe.subarray(100_000, 200_000),
+      pseudoRandomBytes(2048, 222),
+      oldExe.subarray(200_000),
+    ]);
+    const patchBytes = createDeltaPatch(oldExe, newExe);
+
+    const rootDir = makeTempDir();
+    const dataDir = path.join(rootDir, 'data');
+    const exePath = path.join(rootDir, 'zalo-tool.exe');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(exePath, oldExe);
+
+    const manifest = addPatches(
+      makeManifest(
+        {
+          version: '2.0.0',
+          url: `${feed.baseUrl}/full.exe`,
+          sha256: sha256Hex(newExe),
+          size: newExe.byteLength,
+        },
+        privateKey,
+      ),
+      [
+        {
+          fromVersion: '1.0.0',
+          fromSha256: sha256Hex(oldExe),
+          url: `${feed.baseUrl}/patch.bin`,
+          sha256: sha256Hex(patchBytes),
+          size: patchBytes.byteLength,
+        },
+      ],
+      privateKey,
+    );
+    setRoute(feed, '/latest.json', JSON.stringify(manifest), 'application/json');
+    setRoute(feed, '/patch.bin', patchBytes, 'application/octet-stream');
+    setRoute(feed, '/full.exe', newExe, 'application/octet-stream');
+
+    const requests = recordRequests();
+    const manager = new UpdateManager({
+      dataDir,
+      currentVersion: '1.0.0',
+      manifestUrl: `${feed.baseUrl}/latest.json`,
+      publicKey: publicKeyBase64,
+      exePath,
+      fetchImpl: requests.fetchImpl,
+    });
+
+    const checked = await manager.check();
+    expect(checked.status).toBe('available');
+    expect(checked.signatureVerified).toBe(true);
+
+    manager.startDownload();
+    const ready = await waitForUpdate(manager, (state) => state.status === 'ready' || state.status === 'error');
+    expect(ready.status).toBe('ready');
+    expect(ready.error).toBeNull();
+    expect(ready.downloadMode).toBe('patch');
+    expect(ready.downloadedBytes).toBe(newExe.byteLength);
+    expect(ready.progress).toBeNull();
+
+    const artifactPath = path.join(dataDir, 'updates', 'zalo-tool-2.0.0.exe');
+    expect(fs.readFileSync(artifactPath).equals(newExe)).toBe(true);
+    expect(requests.urls.some((url) => url.includes('/patch.bin'))).toBe(true);
+    expect(requests.urls.some((url) => url.includes('/full.exe'))).toBe(false);
+    expect(fs.readdirSync(path.join(dataDir, 'updates'))).toEqual(['zalo-tool-2.0.0.exe']);
+
+    const cached = new UpdateManager({
+      dataDir,
+      currentVersion: '1.0.0',
+      manifestUrl: `${feed.baseUrl}/latest.json`,
+      publicKey: publicKeyBase64,
+      exePath,
+    });
+    expect((await cached.check()).status).toBe('ready');
+  });
+
+  test('downloads full executable when current binary does not match patch source hash', async () => {
+    const feed = startFeed();
+    const oldExe = Buffer.from('installed-binary');
+    const newExe = Buffer.from('new-full-binary');
+    const patchBytes = Buffer.from('unused-patch');
+
+    const rootDir = makeTempDir();
+    const dataDir = path.join(rootDir, 'data');
+    const exePath = path.join(rootDir, 'zalo-tool.exe');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(exePath, oldExe);
+
+    const manifest = addPatches(
+      makeManifest({
+        version: '2.0.0',
+        url: `${feed.baseUrl}/full.exe`,
+        sha256: sha256Hex(newExe),
+        size: newExe.byteLength,
+      }),
+      [
+        {
+          fromVersion: '1.0.0',
+          fromSha256: 'f'.repeat(64),
+          url: `${feed.baseUrl}/patch.bin`,
+          sha256: sha256Hex(patchBytes),
+          size: patchBytes.byteLength,
+        },
+      ],
+    );
+    setRoute(feed, '/latest.json', JSON.stringify(manifest), 'application/json');
+    setRoute(feed, '/patch.bin', patchBytes, 'application/octet-stream');
+    setRoute(feed, '/full.exe', newExe, 'application/octet-stream');
+
+    const requests = recordRequests();
+    const manager = new UpdateManager({
+      dataDir,
+      currentVersion: '1.0.0',
+      manifestUrl: `${feed.baseUrl}/latest.json`,
+      exePath,
+      fetchImpl: requests.fetchImpl,
+    });
+
+    expect((await manager.check()).status).toBe('available');
+    manager.startDownload();
+    const ready = await waitForUpdate(manager, (state) => state.status === 'ready' || state.status === 'error');
+    expect(ready.status).toBe('ready');
+    expect(ready.downloadMode).toBe('full');
+    expect(fs.readFileSync(path.join(dataDir, 'updates', 'zalo-tool-2.0.0.exe')).equals(newExe)).toBe(true);
+    expect(requests.urls.some((url) => url.includes('/patch.bin'))).toBe(false);
+    expect(requests.urls.some((url) => url.includes('/full.exe'))).toBe(true);
+  });
+
+  test('falls back to full download when the patch cannot be applied', async () => {
+    const feed = startFeed();
+    const oldExe = pseudoRandomBytes(150_000, 333);
+    const newExe = Buffer.concat([oldExe.subarray(0, 50_000), Buffer.from('new-build'), oldExe.subarray(50_000)]);
+    const corruptPatch = Buffer.from('this-is-not-a-valid-patch');
+
+    const rootDir = makeTempDir();
+    const dataDir = path.join(rootDir, 'data');
+    const exePath = path.join(rootDir, 'zalo-tool.exe');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(exePath, oldExe);
+
+    const manifest = addPatches(
+      makeManifest({
+        version: '2.0.0',
+        url: `${feed.baseUrl}/full.exe`,
+        sha256: sha256Hex(newExe),
+        size: newExe.byteLength,
+      }),
+      [
+        {
+          fromVersion: '1.0.0',
+          fromSha256: sha256Hex(oldExe),
+          url: `${feed.baseUrl}/patch.bin`,
+          sha256: sha256Hex(corruptPatch),
+          size: corruptPatch.byteLength,
+        },
+      ],
+    );
+    setRoute(feed, '/latest.json', JSON.stringify(manifest), 'application/json');
+    setRoute(feed, '/patch.bin', corruptPatch, 'application/octet-stream');
+    setRoute(feed, '/full.exe', newExe, 'application/octet-stream');
+
+    const requests = recordRequests();
+    const manager = new UpdateManager({
+      dataDir,
+      currentVersion: '1.0.0',
+      manifestUrl: `${feed.baseUrl}/latest.json`,
+      exePath,
+      fetchImpl: requests.fetchImpl,
+    });
+
+    expect((await manager.check()).status).toBe('available');
+    manager.startDownload();
+    const ready = await waitForUpdate(manager, (state) => state.status === 'ready' || state.status === 'error');
+    expect(ready.status).toBe('ready');
+    expect(ready.error).toBeNull();
+    expect(ready.downloadMode).toBe('full');
+    expect(fs.readFileSync(path.join(dataDir, 'updates', 'zalo-tool-2.0.0.exe')).equals(newExe)).toBe(true);
+    expect(requests.urls.some((url) => url.includes('/patch.bin'))).toBe(true);
+    expect(requests.urls.some((url) => url.includes('/full.exe'))).toBe(true);
+    expect(fs.readdirSync(path.join(dataDir, 'updates'))).toEqual(['zalo-tool-2.0.0.exe']);
+  });
+
+  test('falls back to full download when the patch file is missing on the server', async () => {
+    const feed = startFeed();
+    const oldExe = Buffer.from('old-installed-binary');
+    const newExe = Buffer.from('new-installed-binary');
+
+    const rootDir = makeTempDir();
+    const dataDir = path.join(rootDir, 'data');
+    const exePath = path.join(rootDir, 'zalo-tool.exe');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(exePath, oldExe);
+
+    const manifest = addPatches(
+      makeManifest({
+        version: '2.0.0',
+        url: `${feed.baseUrl}/full.exe`,
+        sha256: sha256Hex(newExe),
+        size: newExe.byteLength,
+      }),
+      [
+        {
+          fromVersion: '1.0.0',
+          fromSha256: sha256Hex(oldExe),
+          url: `${feed.baseUrl}/missing.patch`,
+          sha256: 'b'.repeat(64),
+          size: 42,
+        },
+      ],
+    );
+    setRoute(feed, '/latest.json', JSON.stringify(manifest), 'application/json');
+    setRoute(feed, '/full.exe', newExe, 'application/octet-stream');
+
+    const requests = recordRequests();
+    const manager = new UpdateManager({
+      dataDir,
+      currentVersion: '1.0.0',
+      manifestUrl: `${feed.baseUrl}/latest.json`,
+      exePath,
+      fetchImpl: requests.fetchImpl,
+    });
+
+    expect((await manager.check()).status).toBe('available');
+    manager.startDownload();
+    const ready = await waitForUpdate(manager, (state) => state.status === 'ready' || state.status === 'error');
+    expect(ready.status).toBe('ready');
+    expect(ready.downloadMode).toBe('full');
+    expect(requests.urls.some((url) => url.includes('/missing.patch'))).toBe(true);
+    expect(requests.urls.some((url) => url.includes('/full.exe'))).toBe(true);
+    expect(fs.readFileSync(path.join(dataDir, 'updates', 'zalo-tool-2.0.0.exe')).equals(newExe)).toBe(true);
   });
 });
 

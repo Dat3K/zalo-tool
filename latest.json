@@ -1,9 +1,9 @@
 {
-  "version": "1.1.0",
-  "url": "https://github.com/Dat3K/zalo-tool/releases/download/v1.1.0/zalo-tool.exe",
-  "sha256": "e8accd6e054863adc4f285abb2477f5feed95954aba747ec15ee15c7dc7f49c9",
-  "size": 117686784,
-  "notes": "Zalo Tool v1.1.0 (Windows x64): thêm tự cập nhật có xác minh chữ ký, sửa lỗi số 0 đầu cột SĐT trong Excel.",
-  "publishedAt": "2026-12-29T09:42:39.056Z",
-  "signature": "F/iLQ4/z0IL8Syujc+HTs7yIWbjlFiot3JXf+U/LK4VuDO+I3NjWZbYxbGjhKhQ4BPP2sXgAmSHwaYmLhR9gBg=="
+  "version": "1.2.0",
+  "url": "https://github.com/Dat3K/zalo-tool/releases/download/v1.2.0/zalo-tool.exe",
+  "sha256": "a5b6d859e2eecb2356d01cb6308b73b51a90247b476a26e1a19c801054b13dea",
+  "size": 117706752,
+  "notes": "Zalo Tool v1.2.0 (Windows x64): gửi tin tới cả Người lạ (dùng zalo_uid hoặc tra findUser theo SĐT); người chặn tin nhắn người lạ được đánh dấu Cần kết bạn và tự chuyển sang Đợt kết bạn riêng để gửi lời mời kết bạn (Lời chào kết bạn tuỳ biến, tối đa 150 ký tự, nút Gửi tất cả/Kết bạn từng dòng); cập nhật báo cáo, lịch sử và tài liệu.",
+  "publishedAt": "2026-12-30T02:17:41.306Z",
+  "signature": "aees3fhJgsNUxNyJ9fU4YTBXY/QbRY2V0wTZCHtqp4FZ2awoEKdCJajFF5IsShzyQZmyzyYjHIbmJbZsD+7aCQ=="
 }

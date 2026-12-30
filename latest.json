@@ -1,9 +1,19 @@
 {
-  "version": "1.2.0",
-  "url": "https://github.com/Dat3K/zalo-tool/releases/download/v1.2.0/zalo-tool.exe",
-  "sha256": "a5b6d859e2eecb2356d01cb6308b73b51a90247b476a26e1a19c801054b13dea",
-  "size": 117706752,
-  "notes": "Zalo Tool v1.2.0 (Windows x64): gửi tin tới cả Người lạ (dùng zalo_uid hoặc tra findUser theo SĐT); người chặn tin nhắn người lạ được đánh dấu Cần kết bạn và tự chuyển sang Đợt kết bạn riêng để gửi lời mời kết bạn (Lời chào kết bạn tuỳ biến, tối đa 150 ký tự, nút Gửi tất cả/Kết bạn từng dòng); cập nhật báo cáo, lịch sử và tài liệu.",
-  "publishedAt": "2026-12-30T02:17:41.306Z",
-  "signature": "aees3fhJgsNUxNyJ9fU4YTBXY/QbRY2V0wTZCHtqp4FZ2awoEKdCJajFF5IsShzyQZmyzyYjHIbmJbZsD+7aCQ=="
+  "version": "1.3.0",
+  "url": "https://github.com/Dat3K/zalo-tool/releases/download/v1.3.0/zalo-tool.exe",
+  "sha256": "8c52b84e9369b433032a2c7841fcb87d285c9d48a177614ea5c63b4381db2822",
+  "size": 117721600,
+  "notes": "Zalo Tool v1.3.0 (Windows x64): cập nhật delta — tải bản vá nhỏ thay vì toàn bộ .exe (tự chuyển sang tải đầy đủ nếu bản vá không khớp hoặc lỗi), xác minh SHA-256 và chữ ký Ed25519 cho manifest và danh sách bản vá, kiểm tra SHA-256 trước/sau khi vá; cập nhật giao diện tiến độ tải bản vá.",
+  "publishedAt": "2026-12-30T02:48:31.000Z",
+  "patches": [
+    {
+      "fromVersion": "1.2.0",
+      "fromSha256": "a5b6d859e2eecb2356d01cb6308b73b51a90247b476a26e1a19c801054b13dea",
+      "url": "https://github.com/Dat3K/zalo-tool/releases/download/v1.3.0/zalo-tool-1.2.0-to-1.3.0.patch",
+      "sha256": "56e054b8e040a1e0891ded90e4935677ebdf240959621ca20da6f6fc82f6382f",
+      "size": 18502
+    }
+  ],
+  "patchesSignature": "+Mc5av21Xenpjpx4p4la3zb6bChiKFJB2RXAPrMl31TKu7owdq3BFuuJIQRDno6drczH/TEqE1IeSPCc5UH2Dg==",
+  "signature": "3/DqVzTOfIjKrI/7aK9rkFDF7RTNOlE7145vJZYkBSf58p8Lt+3RioYSbRb+Pw6EnZ7w/fvhm6ICuiHkkrfyBQ=="
 }

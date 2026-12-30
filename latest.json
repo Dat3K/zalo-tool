@@ -1,19 +1,26 @@
 {
-  "version": "1.3.0",
-  "url": "https://github.com/Dat3K/zalo-tool/releases/download/v1.3.0/zalo-tool.exe",
-  "sha256": "8c52b84e9369b433032a2c7841fcb87d285c9d48a177614ea5c63b4381db2822",
+  "version": "1.3.1",
+  "url": "https://github.com/Dat3K/zalo-tool/releases/download/v1.3.1/zalo-tool.exe",
+  "sha256": "d00899331a2ec82406c0d2559e9fe3a4ee643da820d086d8332086330974297b",
   "size": 117721600,
-  "notes": "Zalo Tool v1.3.0 (Windows x64): cập nhật delta — tải bản vá nhỏ thay vì toàn bộ .exe (tự chuyển sang tải đầy đủ nếu bản vá không khớp hoặc lỗi), xác minh SHA-256 và chữ ký Ed25519 cho manifest và danh sách bản vá, kiểm tra SHA-256 trước/sau khi vá; cập nhật giao diện tiến độ tải bản vá.",
-  "publishedAt": "2026-12-30T02:48:31.000Z",
+  "notes": "Zalo Tool v1.3.1 (Windows x64): giảm thời gian chờ sau tín hiệu giới hạn tần suất (mã 221 hoặc thiếu msgId) từ 30 phút xuống 15 phút.",
+  "publishedAt": "2026-12-30T07:15:14.550Z",
   "patches": [
     {
       "fromVersion": "1.2.0",
       "fromSha256": "a5b6d859e2eecb2356d01cb6308b73b51a90247b476a26e1a19c801054b13dea",
-      "url": "https://github.com/Dat3K/zalo-tool/releases/download/v1.3.0/zalo-tool-1.2.0-to-1.3.0.patch",
-      "sha256": "56e054b8e040a1e0891ded90e4935677ebdf240959621ca20da6f6fc82f6382f",
-      "size": 18502
+      "url": "https://github.com/Dat3K/zalo-tool/releases/download/v1.3.1/zalo-tool-1.2.0-to-1.3.1.patch",
+      "sha256": "9827e8e1e3d2a0b4ce35090c099ceea300e2d89d4c410cd1384d58a2ce26d50c",
+      "size": 19383
+    },
+    {
+      "fromVersion": "1.3.0",
+      "fromSha256": "8c52b84e9369b433032a2c7841fcb87d285c9d48a177614ea5c63b4381db2822",
+      "url": "https://github.com/Dat3K/zalo-tool/releases/download/v1.3.1/zalo-tool-1.3.0-to-1.3.1.patch",
+      "sha256": "23f361237685bc90185f448679d944b2798864427624966fb46097aaf82d681e",
+      "size": 7693
     }
   ],
-  "patchesSignature": "+Mc5av21Xenpjpx4p4la3zb6bChiKFJB2RXAPrMl31TKu7owdq3BFuuJIQRDno6drczH/TEqE1IeSPCc5UH2Dg==",
-  "signature": "3/DqVzTOfIjKrI/7aK9rkFDF7RTNOlE7145vJZYkBSf58p8Lt+3RioYSbRb+Pw6EnZ7w/fvhm6ICuiHkkrfyBQ=="
+  "patchesSignature": "5wLy7KuYeuG9yfN9jwZLVbcP8OeOJ7Mi2+sQRPgupw+6Bj2K1ktlfzvfKPL0XdWqWjQA8FG2GhrrCEenTeghDg==",
+  "signature": "QkevgsHxP0qtR0O8LqPXikc48LHzulA1agqgAXPgDTCk05adgb8z+LcJxQaMz1usqx0gD/UKP7shl8JJgV/wCA=="
 }

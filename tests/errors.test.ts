@@ -11,11 +11,14 @@ describe('classifySendError', () => {
     expect(classifySendError(new Error('Zalo đang rate limit, thử lại sau'))).toBe('rate_limit');
   });
 
-  test('detects per-recipient errors', () => {
+  test('classifies blocked-stranger messages as needs_friend and other 123 errors as recipient', () => {
     expect(classifySendError({ name: 'ZaloApiError', code: 123, message: 'Không thể nhận tin nhắn từ bạn' })).toBe(
+      'needs_friend',
+    );
+    expect(classifySendError(new Error('Không thể nhận tin nhắn từ bạn'))).toBe('needs_friend');
+    expect(classifySendError({ name: 'ZaloApiError', code: 123, message: 'Người nhận không hợp lệ' })).toBe(
       'recipient',
     );
-    expect(classifySendError(new Error('Không thể nhận tin nhắn từ bạn'))).toBe('recipient');
   });
 
   test('detects transient network errors including nested causes', () => {

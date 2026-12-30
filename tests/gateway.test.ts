@@ -10,12 +10,16 @@ interface FakeApiOptions {
   sendMessage?: (message: unknown, threadId: string, type: unknown) => Promise<unknown>;
   context?: unknown;
   friends?: unknown;
+  findUser?: (phone: string) => Promise<unknown>;
+  sendFriendRequest?: (msg: string, userId: string) => Promise<unknown>;
   fetchAccountInfo?: () => Promise<unknown>;
   logout?: () => Promise<unknown>;
 }
 
 function makeFakeApi(options: FakeApiOptions = {}) {
   const calls: { message: unknown; threadId: string; type: unknown }[] = [];
+  const findUserCalls: string[] = [];
+  const friendRequestCalls: { msg: string; userId: string }[] = [];
   const api = {
     sendMessage: async (message: unknown, threadId: string, type: unknown) => {
       calls.push({ message, threadId, type });
@@ -32,6 +36,16 @@ function makeFakeApi(options: FakeApiOptions = {}) {
         },
       },
     getAllFriends: async () => options.friends ?? [],
+    findUser: async (phone: string) => {
+      findUserCalls.push(phone);
+      if (options.findUser) return options.findUser(phone);
+      return null;
+    },
+    sendFriendRequest: async (msg: string, userId: string) => {
+      friendRequestCalls.push({ msg, userId });
+      if (options.sendFriendRequest) return options.sendFriendRequest(msg, userId);
+      return '';
+    },
     fetchAccountInfo: async () =>
       options.fetchAccountInfo
         ? options.fetchAccountInfo()
@@ -41,7 +55,7 @@ function makeFakeApi(options: FakeApiOptions = {}) {
       return { status: true };
     },
   };
-  return { gateway: new RealZaloGateway(api as unknown as ZaloApiLike), calls };
+  return { gateway: new RealZaloGateway(api as unknown as ZaloApiLike), calls, findUserCalls, friendRequestCalls };
 }
 
 describe('createZaloClient', () => {
@@ -113,6 +127,45 @@ describe('RealZaloGateway.sendAttachments', () => {
       sendMessage: async () => ({ message: null, attachment: [{ msgId: 0 }] }),
     });
     await expect(missingIdGateway.sendAttachments('uid-1', ['a.pdf'])).rejects.toBeInstanceOf(RateLimitSignalError);
+  });
+});
+
+describe('RealZaloGateway.findUser and sendFriendRequest', () => {
+  test('findUser maps UserBasic fields and returns null when Zalo returns no user', async () => {
+    const { gateway, findUserCalls } = makeFakeApi({
+      findUser: async (phone) => {
+        if (phone === '0900000001') {
+          return {
+            avatar: '',
+            cover: '',
+            status: '',
+            gender: 0,
+            dob: 0,
+            sdob: '',
+            globalId: '',
+            bizPkg: {},
+            uid: 'u-stranger',
+            zalo_name: 'stranger.zalo',
+            display_name: 'Người Lạ',
+          };
+        }
+        return null;
+      },
+    });
+    await expect(gateway.findUser('0900000001')).resolves.toEqual({
+      userId: 'u-stranger',
+      displayName: 'Người Lạ',
+      zaloName: 'stranger.zalo',
+      phoneNumber: '',
+    });
+    await expect(gateway.findUser('0900000002')).resolves.toBeNull();
+    expect(findUserCalls).toEqual(['0900000001', '0900000002']);
+  });
+
+  test('sendFriendRequest forwards message and uid to zca-js', async () => {
+    const { gateway, friendRequestCalls } = makeFakeApi();
+    await expect(gateway.sendFriendRequest('u-stranger', 'Chào bạn, kết bạn nhé')).resolves.toBeUndefined();
+    expect(friendRequestCalls).toEqual([{ msg: 'Chào bạn, kết bạn nhé', userId: 'u-stranger' }]);
   });
 });
 

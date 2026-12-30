@@ -32,6 +32,8 @@ export function TemplateStep({ detail, limits, onDetailChange, onBack, onNext }:
     }
   }, [detail.id, detail.template]);
 
+  const isFriendRequest = detail.kind === 'friend_request';
+  const rawLength = Array.from(template).length;
   const rowErrorCount = detail.recipients.filter((recipient) => recipient.renderError !== null).length;
   const busy = saving || uploading || removingId !== null;
 
@@ -64,7 +66,7 @@ export function TemplateStep({ detail, limits, onDetailChange, onBack, onNext }:
       setDirty(false);
       return updated;
     } catch (err) {
-      setError(errorText(err, 'Không lưu được Mẫu tin'));
+      setError(errorText(err, isFriendRequest ? 'Không lưu được Lời chào kết bạn' : 'Không lưu được Mẫu tin'));
       return null;
     } finally {
       setSaving(false);
@@ -74,14 +76,18 @@ export function TemplateStep({ detail, limits, onDetailChange, onBack, onNext }:
   async function handleNext() {
     setError(null);
     if (template.trim() === '') {
-      setError('Chưa nhập Mẫu tin.');
+      setError(isFriendRequest ? 'Chưa nhập Lời chào kết bạn.' : 'Chưa nhập Mẫu tin.');
       return;
     }
     const needsSave = dirty || template !== detail.template;
     const updated = needsSave ? await persistTemplate() : detail;
     if (!updated) return;
     if (updated.templateErrors.length > 0) {
-      setError('Mẫu tin còn lỗi — hãy sửa các lỗi bên trên trước khi tiếp tục.');
+      setError(
+        isFriendRequest
+          ? 'Lời chào kết bạn còn lỗi — hãy sửa các lỗi bên trên trước khi tiếp tục.'
+          : 'Mẫu tin còn lỗi — hãy sửa các lỗi bên trên trước khi tiếp tục.',
+      );
       return;
     }
     onNext();
@@ -120,10 +126,11 @@ export function TemplateStep({ detail, limits, onDetailChange, onBack, onNext }:
     <section className="card step-card">
       <div className="step-heading">
         <div>
-          <h2>Bước 2 · Mẫu tin &amp; Tệp đính kèm</h2>
+          <h2>{isFriendRequest ? 'Lời chào kết bạn' : 'Bước 2 · Mẫu tin & Tệp đính kèm'}</h2>
           <p className="muted">
-            Soạn nội dung một lần cho cả Đợt gửi. Mỗi Người nhận sẽ nhận nội dung đã điền dữ liệu riêng và chọn Biến thể
-            ngẫu nhiên.
+            {isFriendRequest
+              ? 'Soạn lời chào gửi kèm lời mời kết bạn. Mỗi Người nhận sẽ có lời chào đã điền dữ liệu riêng và chọn Biến thể ngẫu nhiên; tối đa 150 ký tự sau khi render, không có tệp đính kèm.'
+              : 'Soạn nội dung một lần cho cả Đợt gửi. Mỗi Người nhận sẽ nhận nội dung đã điền dữ liệu riêng và chọn Biến thể ngẫu nhiên.'}
           </p>
         </div>
       </div>
@@ -132,20 +139,30 @@ export function TemplateStep({ detail, limits, onDetailChange, onBack, onNext }:
 
       <div className="form-block">
         <label className="field-label" htmlFor="template-textarea">
-          Nội dung Mẫu tin
+          {isFriendRequest ? 'Nội dung Lời chào kết bạn' : 'Nội dung Mẫu tin'}
         </label>
         <textarea
           id="template-textarea"
           ref={textareaRef}
           className="template-textarea"
-          rows={10}
+          rows={isFriendRequest ? 4 : 10}
           value={template}
-          placeholder={'Ví dụ: Chào {{ten}}, {đơn hàng|gói dịch vụ} {{goi_dich_vu}} của bạn đã sẵn sàng. Tổng tiền: {{so_tien}}đ.'}
+          placeholder={
+            isFriendRequest
+              ? 'Ví dụ: Chào {{ten}}, mình gửi lời mời kết bạn để tiện trao đổi nhé.'
+              : 'Ví dụ: Chào {{ten}}, {đơn hàng|gói dịch vụ} {{goi_dich_vu}} của bạn đã sẵn sàng. Tổng tiền: {{so_tien}}đ.'
+          }
           onChange={(event) => {
             setTemplate(event.target.value);
             setDirty(true);
           }}
         />
+        {isFriendRequest && (
+          <p className={rawLength > 150 ? 'field-error' : 'muted small'}>
+            Ký tự mẫu: {rawLength}/150. Sau khi điền placeholder và chọn biến thể, lời chào quá 150 ký tự sẽ bị đánh dấu
+            Không hợp lệ và không gửi.
+          </p>
+        )}
         {detail.columns.length > 0 && (
           <div className="column-chips">
             <span className="muted small">Chèn cột từ file:</span>
@@ -182,7 +199,7 @@ export function TemplateStep({ detail, limits, onDetailChange, onBack, onNext }:
 
       {detail.templateErrors.length > 0 && (
         <Notice kind="error">
-          <strong>Mẫu tin còn lỗi:</strong>
+          <strong>{isFriendRequest ? 'Lời chào kết bạn còn lỗi:' : 'Mẫu tin còn lỗi:'}</strong>
           <ul className="notice-list">
             {detail.templateErrors.map((message) => (
               <li key={message}>{message}</li>
@@ -192,85 +209,93 @@ export function TemplateStep({ detail, limits, onDetailChange, onBack, onNext }:
       )}
       {rowErrorCount > 0 && detail.templateErrors.length === 0 && (
         <Notice kind="warning">
-          {rowErrorCount} Người nhận thiếu dữ liệu cho placeholder và sẽ bị đánh dấu Không hợp lệ (bỏ qua khi gửi). Bạn có
-          thể sửa dữ liệu hoặc thêm giá trị mặc định <code>{'{{cot|giá trị}}'}</code>.
+          {rowErrorCount} Người nhận{' '}
+          {isFriendRequest
+            ? 'thiếu dữ liệu cho placeholder hoặc có lời chào vượt quá 150 ký tự'
+            : 'thiếu dữ liệu cho placeholder'}{' '}
+          và sẽ bị đánh dấu Không hợp lệ (bỏ qua khi gửi). Bạn có thể sửa dữ liệu hoặc thêm giá trị mặc định{' '}
+          <code>{'{{cot|giá trị}}'}</code>.
         </Notice>
       )}
 
-      <div className="form-block attachment-block">
-        <div className="attachment-head">
-          <div>
-            <h3>Tệp đính kèm (dùng chung cho cả Đợt gửi)</h3>
-            <p className="muted small">
-              {limits
-                ? `Tối đa ${limits.maxFile} tệp, mỗi tệp ≤ ${limits.maxSizeMb} MB (theo giới hạn Zalo).`
-                : 'Chưa đăng nhập Zalo để đọc giới hạn tệp.'}{' '}
-              Ảnh đơn JPG/PNG/WEBP kèm nội dung sẽ gửi thành 1 tin (caption); nhiều tệp hoặc GIF/video/tệp thường sẽ gửi
-              nội dung trước rồi gửi tệp.
-            </p>
+      {!isFriendRequest && (
+        <div className="form-block attachment-block">
+          <div className="attachment-head">
+            <div>
+              <h3>Tệp đính kèm (dùng chung cho cả Đợt gửi)</h3>
+              <p className="muted small">
+                {limits
+                  ? `Tối đa ${limits.maxFile} tệp, mỗi tệp ≤ ${limits.maxSizeMb} MB (theo giới hạn Zalo).`
+                  : 'Chưa đăng nhập Zalo để đọc giới hạn tệp.'}{' '}
+                Ảnh đơn JPG/PNG/WEBP kèm nội dung sẽ gửi thành 1 tin (caption); nhiều tệp hoặc GIF/video/tệp thường sẽ gửi
+                nội dung trước rồi gửi tệp.
+              </p>
+            </div>
+            <div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="visually-hidden"
+                onChange={(event) => void handleFiles(event.target.files)}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {uploading ? 'Đang tải tệp...' : 'Thêm ảnh / tệp'}
+              </button>
+            </div>
           </div>
-          <div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="visually-hidden"
-              onChange={(event) => void handleFiles(event.target.files)}
-            />
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={busy}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {uploading ? 'Đang tải tệp...' : 'Thêm ảnh / tệp'}
-            </button>
-          </div>
-        </div>
 
-        {detail.attachments.length === 0 ? (
-          <p className="muted empty-inline">Chưa có tệp đính kèm.</p>
-        ) : (
-          <ul className="attachment-list">
-            {detail.attachments.map((attachment) => (
-              <li key={attachment.id} className="attachment-item">
-                <div className="attachment-info">
-                  <span className={`kind-tag kind-${attachment.kind}`}>{kindLabel(attachment.kind)}</span>
-                  <span className="attachment-name">{attachment.name}</span>
-                  <span className="muted small">
-                    {formatBytes(attachment.size)}
-                    {attachment.width && attachment.height ? ` · ${attachment.width}×${attachment.height}` : ''}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-small"
-                  disabled={busy}
-                  onClick={() => void handleRemove(attachment.id)}
-                >
-                  {removingId === attachment.id ? 'Đang xoá...' : 'Xoá'}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        {!detail.attachmentValidation.ok && detail.attachments.length > 0 && (
-          <Notice kind="error">
-            <ul className="notice-list">
-              {detail.attachmentValidation.errors.map((message) => (
-                <li key={message}>{message}</li>
+          {detail.attachments.length === 0 ? (
+            <p className="muted empty-inline">Chưa có tệp đính kèm.</p>
+          ) : (
+            <ul className="attachment-list">
+              {detail.attachments.map((attachment) => (
+                <li key={attachment.id} className="attachment-item">
+                  <div className="attachment-info">
+                    <span className={`kind-tag kind-${attachment.kind}`}>{kindLabel(attachment.kind)}</span>
+                    <span className="attachment-name">{attachment.name}</span>
+                    <span className="muted small">
+                      {formatBytes(attachment.size)}
+                      {attachment.width && attachment.height ? ` · ${attachment.width}×${attachment.height}` : ''}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    disabled={busy}
+                    onClick={() => void handleRemove(attachment.id)}
+                  >
+                    {removingId === attachment.id ? 'Đang xoá...' : 'Xoá'}
+                  </button>
+                </li>
               ))}
             </ul>
-          </Notice>
-        )}
-      </div>
+          )}
+
+          {!detail.attachmentValidation.ok && detail.attachments.length > 0 && (
+            <Notice kind="error">
+              <ul className="notice-list">
+                {detail.attachmentValidation.errors.map((message) => (
+                  <li key={message}>{message}</li>
+                ))}
+              </ul>
+            </Notice>
+          )}
+        </div>
+      )}
 
       <div className="step-footer">
-        <button type="button" className="btn btn-secondary" disabled={busy} onClick={onBack}>
-          Quay lại
-        </button>
-        <div className="footer-actions">
+        {!isFriendRequest && (
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={onBack}>
+            Quay lại
+          </button>
+        )}
+        <div className="footer-actions" style={isFriendRequest ? { marginLeft: 'auto' } : undefined}>
           <button
             type="button"
             className="btn btn-secondary"

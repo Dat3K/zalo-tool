@@ -10,7 +10,7 @@ Công cụ cần gửi 1-1 nội dung cá nhân hoá kèm ảnh/tệp tới danh
 
 ## Consequences
 
-- Người nhận phải nằm trong danh sách bạn bè của Tài khoản gửi.
+- Người nhận không còn bắt buộc là bạn bè của Tài khoản gửi; Người lạ bị chặn tin nhắn từ người lạ được chuyển sang Đợt kết bạn (xem ADR 0003).
 - Rủi ro khoá/ban tài khoản Zalo chính được người dùng chấp nhận.
 - Một ảnh đơn jpg/jpeg/png/webp kèm text được gửi thành 1 tin (text làm caption); các trường hợp còn lại (từ 2 tệp, gif/video/tệp thường, có quote) gửi text thành tin riêng trước rồi mới gửi tệp, nên có thể xảy ra trạng thái gửi một phần nếu upload tệp lỗi.
 - Zalo không công bố giới hạn tần suất cho tài khoản cá nhân; công cụ phải tự giãn cách, kiểm tra giới hạn `sharefile` trước khi gửi và tự dừng khi gặp tín hiệu rate-limit/spam.

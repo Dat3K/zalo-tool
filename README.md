@@ -1,21 +1,22 @@
 # Zalo Tool
 
-Công cụ Windows chạy cục bộ để gửi tin nhắn Zalo **1-1** tới danh sách liên hệ đã đồng ý nhận tin, nội dung có **Cá nhân hoá** theo từng người và **Biến thể** câu chữ. Ứng dụng được đóng gói thành một file `.exe` portable, giao diện mở trên trình duyệt mặc định.
+Công cụ Windows chạy cục bộ để gửi tin nhắn Zalo **1-1** tới danh sách liên hệ (bạn bè và người lạ), nội dung có **Cá nhân hoá** theo từng người và **Biến thể** câu chữ. Ứng dụng được đóng gói thành một file `.exe` portable, giao diện mở trên trình duyệt mặc định.
 
-> **Cảnh báo:** Công cụ dùng thư viện không chính thức `zca-js` (mô phỏng Zalo Web) trên tài khoản Zalo cá nhân. Zalo có thể giới hạn tần suất, tạm khoá hoặc ban tài khoản. Chỉ gửi cho liên hệ đã đồng ý nhận tin; không dùng cho quảng cáo lạnh/spam. Xem quyết định và đánh đổi tại [`docs/adr/0001-zca-js-main-account.md`](docs/adr/0001-zca-js-main-account.md).
+> **Cảnh báo:** Công cụ dùng thư viện không chính thức `zca-js` (mô phỏng Zalo Web) trên tài khoản Zalo cá nhân. Zalo có thể giới hạn tần suất, tạm khoá hoặc ban tài khoản. Công cụ có thể gửi tới Người lạ chưa kết bạn và gửi lời mời kết bạn; hãy tự chịu trách nhiệm về danh sách và nội dung, tránh lạm dụng/spam. Xem quyết định và đánh đổi tại [`docs/adr/0001-zca-js-main-account.md`](docs/adr/0001-zca-js-main-account.md) và [`docs/adr/0003-nguoi-la-va-dot-ket-ban.md`](docs/adr/0003-nguoi-la-va-dot-ket-ban.md).
 
 ## Tính năng
 
 - Đăng nhập Zalo bằng mã QR; lưu phiên cục bộ, có nút **Đăng xuất** để xoá phiên.
 - Nhập danh sách **CSV (UTF-8)** hoặc **Excel `.xlsx` / `.xls`**; tải file mẫu ngay trong giao diện.
-- Đối chiếu Người nhận với danh sách bạn bè của Tài khoản gửi **một lần** (`getAllFriends()`), chuẩn hoá SĐT `0`/`+84`; không gọi tra cứu SĐT cho từng dòng.
-- Tự phát hiện dòng trùng, dòng không phải bạn bè / không tìm thấy; dòng lỗi/trùng bị bỏ qua và hiển thị rõ trước khi gửi.
+- Đối chiếu Người nhận với danh sách bạn bè của Tài khoản gửi **một lần** (`getAllFriends()`), chuẩn hoá SĐT `0`/`+84`. Người lạ không khớp bạn bè: dùng `zalo_uid` có sẵn, hoặc tra `findUser(sdt)` lúc import (có cache; tốn quota tra cứu SĐT của Zalo, khoảng 40 lượt/tháng theo báo cáo cộng đồng).
+- Tự phát hiện dòng trùng, dòng thiếu định danh / không tìm thấy; dòng lỗi/trùng bị bỏ qua và hiển thị rõ trước khi gửi.
+- Người bị chặn tin nhắn từ người lạ (Zalo trả "Không thể nhận tin nhắn từ bạn" ở bước gửi nội dung đầu tiên) được đánh dấu **Cần kết bạn**; khi đợt gốc hoàn tất, họ được chuyển sang một **Đợt kết bạn** nháp riêng để gửi **Lời mời kết bạn** kèm **Lời chào kết bạn** (Cá nhân hoá + Biến thể, tối đa 150 ký tự sau khi render, không đính kèm), có nút "Gửi tất cả" và nút "Kết bạn" từng dòng.
 - **Mẫu tin** có placeholder `{{cột}}`, giá trị mặc định `{{cột|giá trị}}` và biến thể ngẫu nhiên `{A|B|C}`.
-- **Tệp đính kèm** dùng chung cho cả Đợt gửi (ảnh, GIF, video, tệp thường) trong giới hạn `sharefile` của Zalo.
+- **Tệp đính kèm** dùng chung cho cả Đợt gửi (ảnh, GIF, video, tệp thường) trong giới hạn `sharefile` của Zalo (Đợt kết bạn không có tệp đính kèm).
 - **Xem trước** nội dung thực tế của 5 Người nhận đầu tiên và bước xác nhận trước khi gửi.
 - Gửi tuần tự có delay ngẫu nhiên, nghỉ dài định kỳ; tự dừng khi gặp tín hiệu giới hạn tần suất.
 - Lưu trạng thái từng Người nhận trong SQLite (kể cả trạng thái **Gửi một phần**); tạm dừng / tiếp tục và chạy tiếp sau khi mở lại ứng dụng mà không gửi trùng text.
-- Báo cáo trên giao diện: trạng thái từng Người nhận, lý do lỗi, tổng hợp cuối đợt và lịch sử các Đợt gửi đã hoàn tất.
+- Báo cáo trên giao diện: trạng thái từng Người nhận, lý do lỗi, tổng hợp cuối đợt và lịch sử các Đợt gửi / Đợt kết bạn đã hoàn tất; liên kết qua lại giữa Đợt gửi gốc và Đợt kết bạn.
 - Tự kiểm tra bản cập nhật qua manifest HTTPS, tải bản mới có xác minh SHA-256/chữ ký Ed25519, tự thay tệp và khởi động lại (khôi phục bản cũ nếu bản mới lỗi).
 
 ## Chạy bản `.exe`
@@ -23,7 +24,7 @@ Công cụ Windows chạy cục bộ để gửi tin nhắn Zalo **1-1** tới d
 1. Chép `dist/zalo-tool.exe` ra thư mục **ghi được** (Desktop, ổ `D:\`, USB...). Không đặt trong `Program Files` vì ứng dụng cần tạo thư mục `data/` cạnh file `.exe`.
 2. Chạy `zalo-tool.exe`. Ứng dụng khởi động server chỉ nghe `127.0.0.1` và tự mở giao diện trên trình duyệt mặc định. Lần chạy đầu Windows SmartScreen có thể cảnh báo "Unknown publisher" (file chưa ký số) — chọn **Run anyway**.
 3. Quét mã QR bằng ứng dụng Zalo trên điện thoại để đăng nhập.
-4. Bấm **Bắt đầu đợt gửi mới**, tải file mẫu CSV/XLSX trong giao diện, điền danh sách rồi thực hiện 3 bước: Danh sách → Mẫu tin & tệp → Xem trước & gửi.
+4. Bấm **Bắt đầu đợt gửi mới**, tải file mẫu CSV/XLSX trong giao diện, điền danh sách rồi thực hiện 3 bước: Danh sách → Mẫu tin & tệp → Xem trước & gửi. Nếu đợt phát sinh người **Cần kết bạn**, ứng dụng tự tạo **Đợt kết bạn** riêng với 2 bước: Lời chào kết bạn → Xem trước & gửi lời mời.
 5. Đóng tab trình duyệt **không** dừng đợt gửi. Bấm lại `zalo-tool.exe` sẽ mở lại giao diện của tiến trình đang chạy; dùng nút **Thoát ứng dụng** trong giao diện để tắt hẳn.
 
 Yêu cầu: **Windows x64**. Không cần cài Bun, Node hay Chrome; chỉ cần một trình duyệt hiện đại để mở giao diện.
@@ -95,12 +96,12 @@ Mỗi dòng là một Người nhận. Cần ít nhất một trong hai cột đ
 | Cột | Ý nghĩa |
 | --- | --- |
 | `zalo_uid` | UID Zalo của người nhận (ưu tiên nếu có) |
-| `sdt` | Số điện thoại Zalo; chuẩn hoá `0`/`+84` rồi đối chiếu danh sách bạn bè |
+| `sdt` | Số điện thoại Zalo; chuẩn hoá `0`/`+84`, đối chiếu danh sách bạn bè rồi tra `findUser(sdt)` nếu đó là Người lạ |
 | Các cột khác | Dữ liệu tuỳ ý, dùng làm placeholder `{{tên_cột}}` |
 
-- Mỗi dòng phải có `zalo_uid` hoặc `sdt`; nếu UID không khớp bạn bè nào, công cụ thử khớp theo `sdt`.
+- Mỗi dòng phải có `zalo_uid` hoặc `sdt`. Công cụ khớp bạn bè theo `zalo_uid` trước, rồi theo `sdt`. Nếu không khớp bạn bè: có `zalo_uid` thì dùng thẳng UID đó (UID Zalo phụ thuộc tài khoản đang nhìn; UID không hợp lệ có thể bị Zalo trả mã `114`); chỉ có `sdt` thì gọi `findUser(sdt)` lúc import (không tìm thấy → **Không hợp lệ**; lỗi giới hạn tần suất/mạng khi tra cứu → dừng import và báo lỗi).
 - Tên cột không phân biệt chữ hoa/thường khi đối chiếu placeholder; file không được có tiêu đề trùng nhau.
-- Dòng trùng (cùng một Người nhận sau khi đối chiếu) chỉ gửi **một lần**; dòng không tìm thấy hoặc không phải bạn bè bị đánh dấu **Không hợp lệ** và bỏ qua.
+- Dòng trùng (cùng một Người nhận sau khi đối chiếu) chỉ gửi **một lần**. Dòng thiếu định danh hoặc không tìm thấy người dùng Zalo bị đánh dấu **Không hợp lệ** và bỏ qua; Người lạ vẫn hợp lệ để gửi trực tiếp.
 - File mẫu có sẵn trong giao diện ở bước 1 (`mau-danh-sach.csv`, `mau-danh-sach.xlsx`).
 - Excel thường tự bỏ số `0` đầu khi gõ SĐT vào ô định dạng General (`09384...` thành `9384...`). Công cụ tự khôi phục `0` cho số di động 9 chữ số (đầu 3/5/7/8/9) và số cố định bị cắt còn 10 chữ số (đầu 2); file mẫu XLSX đã định dạng cột `sdt` là Text. Vẫn nên định dạng cột `sdt` là **Text** hoặc gõ dấu `'` trước số khi nhập Excel.
 
@@ -111,6 +112,15 @@ Mỗi dòng là một Người nhận. Cần ít nhất một trong hai cột đ
 - **Biến thể:** `{Chào|Xin chào|Chào bạn}` chọn ngẫu nhiên một phương án cho mỗi Người nhận. Không hỗ trợ biến thể lồng nhau; chỉ đoạn trong `{ }` có ít nhất một dấu `|` mới được coi là biến thể (còn lại giữ nguyên, ví dụ `{100k}`).
 - Biến thể được chọn một lần khi lưu/xem trước và cố định cho từng Người nhận để bản xem trước khớp nội dung gửi.
 - Giá trị được chèn từ dữ liệu **không** bị hiểu nhầm là placeholder hay biến thể.
+
+## Đợt kết bạn & lời mời kết bạn
+
+- Khi gửi text hoặc caption ở bước đầu tiên (chưa có nội dung nào tới người nhận) mà Zalo trả lỗi "Không thể nhận tin nhắn từ bạn", Người nhận đó được đánh dấu **Cần kết bạn**. Dòng này vẫn hiện trong báo cáo đợt gốc (kèm liên kết sang Đợt kết bạn), không tính vào số sẽ gửi và không gửi lại khi chạy tiếp; đợt gốc hoàn tất khi hết người gửi được.
+- Khi đợt gốc hoàn tất, mỗi đợt tạo một **Đợt kết bạn** nháp riêng (1-1) chứa các Người nhận **Cần kết bạn** (giữ dữ liệu cột để cá nhân hoá lời chào).
+- **Lời chào kết bạn** dùng cùng cơ chế placeholder/biến thể; kiểm tra cứng sau khi render: quá **150 ký tự** (Unicode) → Người nhận đó bị đánh dấu **Không hợp lệ** và không gửi. Không có tệp đính kèm.
+- Đợt kết bạn chạy cùng cơ chế delay/nghỉ/tạm dừng/tiếp tục/cooldown; có nút "Gửi tất cả" và nút "Kết bạn" từng dòng (khoá khi đợt đang chạy hoặc đang trong thời gian cooldown). Dòng đã gửi thành công không gửi lại; dòng lỗi gửi lại được bằng nút **Kết bạn**.
+- Chống trùng: đối chiếu danh sách bạn bè đã đồng bộ để bỏ qua người đã là bạn; xử lý mã Zalo khi gửi lời mời: `225` = đã là bạn bè, `222` = họ đã gửi lời mời trước (tính thành công), `215` = lỗi; dedupe theo UID trong đợt.
+- Kết quả chỉ ghi "Đã gửi lời mời" hoặc "Lỗi" (không theo dõi chấp nhận kết bạn). Sau khi được chấp nhận, người đó trở thành Liên hệ đã đồng ý nhưng **không** tự động nhận Mẫu tin gốc; muốn gửi tin thì tạo Đợt gửi mới.
 
 ## Tệp đính kèm
 
@@ -123,7 +133,7 @@ Mỗi dòng là một Người nhận. Cần ít nhất một trong hai cột đ
 
 - Mặc định: delay ngẫu nhiên **15–30 giây** giữa các Người nhận; nghỉ **3 phút sau mỗi 25 Người nhận**; có thể chỉnh trong giao diện nhưng delay tối thiểu **10 giây**; cảnh báo khi đợt > **200 Người nhận**.
 - **Tự dừng cả đợt** khi Zalo báo giới hạn tần suất (mã `221`, "Vượt quá số request cho phép", hoặc response không có `msgId`). Đợt chuyển sang trạng thái tạm dừng do giới hạn; chỉ cho **Tiếp tục** sau tối thiểu **30 phút**.
-- Lỗi riêng từng Người nhận (ví dụ mã `123` — "Không thể nhận tin nhắn từ bạn") được đánh dấu **Lỗi** và tiếp tục Người nhận kế tiếp.
+- Lỗi "Không thể nhận tin nhắn từ bạn" ở bước gửi nội dung đầu tiên (text hoặc caption) được đánh dấu **Cần kết bạn** và chuyển sang Đợt kết bạn khi đợt gốc hoàn tất; mã `123` với thông báo khác, mã `114` và lỗi khác được đánh dấu **Lỗi** rồi tiếp tục Người nhận kế tiếp. Lỗi gửi tệp sau khi text đã tới giữ trạng thái **Gửi một phần** (không phải Cần kết bạn).
 - Lỗi mạng/timeout: tự retry **1 lần**; lỗi logic không retry.
 - Tạm dừng giữa chừng hoặc thoát ứng dụng: tiến độ được lưu; bấm **Tiếp tục** để gửi nốt, không gửi lại người đã xong.
 - Nếu ứng dụng bị tắt đột ngột khi đang gửi, lần mở sau Đợt gửi ở trạng thái tạm dừng để bạn chủ động tiếp tục.
@@ -131,7 +141,7 @@ Mỗi dòng là một Người nhận. Cần ít nhất một trong hai cột đ
 ## Dữ liệu cục bộ & bảo mật
 
 - Mọi dữ liệu nằm trong thư mục `data/` **cạnh file `.exe`**:
-  - `app.db` (SQLite): Đợt gửi, Người nhận, trạng thái, tệp đính kèm.
+  - `app.db` (SQLite): Đợt gửi, Đợt kết bạn, Người nhận, trạng thái, tệp đính kèm.
   - `credentials.json`: phiên đăng nhập Zalo đã lưu (cookie, imei, userAgent). **Không được chia sẻ thư mục `data/`** vì file này tương đương quyền truy cập tài khoản Zalo. Dùng **Đăng xuất** trong giao diện để xoá phiên.
   - `batches/<id>/attachments/`: bản sao tệp đính kèm của Đợt gửi.
   - `updates/`: bản cập nhật đã tải (`zalo-tool-<version>.exe`), script tạm `apply-update.ps1`, `launch-apply-update.cmd` và log `apply-update.log`.
@@ -158,7 +168,7 @@ Biến môi trường dùng cho phát triển/kiểm thử (không cần đặt 
 
 | Biến | Mặc định | Tác dụng |
 | --- | --- | --- |
-| `ZALOTOOL_MOCK_ZALO=1` | tắt | Chế độ mô phỏng: tự đăng nhập tài khoản mock, danh sách bạn bè mock (SĐT `0900000001`–`0900000003` khớp file mẫu), không gửi tin thật |
+| `ZALOTOOL_MOCK_ZALO=1` | tắt | Chế độ mô phỏng: tự đăng nhập tài khoản mock, danh sách bạn bè mock (SĐT `0900000001`–`0900000003` khớp file mẫu), Người lạ mock (`0911000001` mở, `0911000002` chặn tin người lạ, `0911000003` lỗi kết bạn mã 215, `0911000004` chặn tin người lạ + lỗi kết bạn một lần), không gửi tin thật |
 | `ZALOTOOL_DATA_DIR` | `data/` cạnh exe (dev: `./data`) | Ghi đè thư mục dữ liệu |
 | `ZALOTOOL_PORT` | `43117` | Cổng HTTP local |
 | `ZALOTOOL_NO_OPEN=1` | mở trình duyệt | Không tự mở trình duyệt |
@@ -167,7 +177,7 @@ Biến môi trường dùng cho phát triển/kiểm thử (không cần đặt 
 | `ZALOTOOL_UPDATE_URL` | `zaloTool.updateUrl` | Ghi đè URL manifest cập nhật (dev/test) |
 | `ZALOTOOL_UPDATE_PUBLIC_KEY` | `zaloTool.updatePublicKey` | Ghi đè public key Ed25519 (base64 SPKI DER) |
 
-Bạn bè mock đặc biệt để thử các luồng lỗi (chỉ ở chế độ mock): `0900000099` luôn giới hạn tần suất, `0900000094` giới hạn một lần, `0900000098` lỗi tệp một lần, `0900000095` lỗi mạng một lần, `0900000096` bị chặn (mã 123), `0900000097` lỗi gửi.
+Bạn bè/người lạ mock đặc biệt để thử các luồng lỗi (chỉ ở chế độ mock): `0900000099` luôn giới hạn tần suất, `0900000094` giới hạn một lần, `0900000098` lỗi tệp một lần, `0900000095` lỗi mạng một lần, `0900000096`/`0911000002`/`0911000004` bị chặn tin nhắn (mã 123 → Cần kết bạn), `0900000097` lỗi gửi, `0911000003` gửi lời mời kết bạn lỗi mã 215, `0911000004` gửi lời mời lỗi một lần rồi thành công.
 
 ## Cấu trúc thư mục
 
@@ -177,11 +187,11 @@ ui/             giao diện React + Vite (build ra web-dist/)
 shared/         type dùng chung server/UI
 tests/          unit + integration tests (bun:test)
 scripts/        tạo manifest cập nhật (make-manifest.ts)
-docs/adr/       quyết định kiến trúc (kênh gửi, đóng gói 1 file exe)
-GLOSSARY.md     thuật ngữ domain (Người nhận, Đợt gửi, Mẫu tin, Gửi một phần...)
+docs/adr/       quyết định kiến trúc (kênh gửi, đóng gói 1 file exe, Người lạ & Đợt kết bạn)
+GLOSSARY.md     thuật ngữ domain (Người nhận, Người lạ, Đợt gửi, Đợt kết bạn, Cần kết bạn, Mẫu tin, Gửi một phần...)
 dist/           file thực thi đã build (không nằm trong git)
 ```
 
 ## Ngoài phạm vi
 
-Gửi vào nhóm; cold outreach tới người lạ; hẹn giờ/scheduler chạy nền; tệp đính kèm riêng theo từng Người nhận; xuất báo cáo CSV; đa tài khoản Zalo trong một thư mục dữ liệu; macOS/Linux; ký số file `.exe`.
+Gửi vào nhóm; tự theo dõi chấp nhận kết bạn hoặc tự gửi lại Mẫu tin gốc sau khi kết bạn; hẹn giờ/scheduler chạy nền; tệp đính kèm riêng theo từng Người nhận; xuất báo cáo CSV; đa tài khoản Zalo trong một thư mục dữ liệu; macOS/Linux; ký số file `.exe`.

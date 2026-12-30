@@ -81,6 +81,7 @@ export function PreviewStep({ detail, minDelaySec, onDetailChange, onBack }: Pro
   const parsed = parseSettingsInputs(delayMin, delayMax, pauseEvery, pauseMin, minDelaySec);
   const settingsError = parsed.ok ? null : parsed.error;
   const effectiveSettings = parsed.ok ? parsed.settings : detail.settings;
+  const isFriendRequest = detail.kind === 'friend_request';
 
   const validPending = detail.counts.pending;
   const invalidCount = detail.counts.invalid;
@@ -95,10 +96,16 @@ export function PreviewStep({ detail, minDelaySec, onDetailChange, onBack }: Pro
   );
 
   const blockers: string[] = [];
-  if (detail.template.trim() === '') blockers.push('Chưa có nội dung Mẫu tin.');
-  if (detail.templateErrors.length > 0) blockers.push('Mẫu tin còn lỗi cần sửa.');
-  if (!detail.attachmentValidation.ok) blockers.push('Tệp đính kèm chưa hợp lệ.');
-  if (validPending === 0) blockers.push('Không có Người nhận hợp lệ để gửi.');
+  if (detail.template.trim() === '') {
+    blockers.push(isFriendRequest ? 'Chưa có nội dung Lời chào kết bạn.' : 'Chưa có nội dung Mẫu tin.');
+  }
+  if (detail.templateErrors.length > 0) {
+    blockers.push(isFriendRequest ? 'Lời chào kết bạn còn lỗi cần sửa.' : 'Mẫu tin còn lỗi cần sửa.');
+  }
+  if (!isFriendRequest && !detail.attachmentValidation.ok) blockers.push('Tệp đính kèm chưa hợp lệ.');
+  if (validPending === 0) {
+    blockers.push(isFriendRequest ? 'Không có Người nhận hợp lệ để gửi lời mời.' : 'Không có Người nhận hợp lệ để gửi.');
+  }
   if (settingsError) blockers.push(settingsError);
 
   async function handleOpenConfirm() {
@@ -109,15 +116,19 @@ export function PreviewStep({ detail, minDelaySec, onDetailChange, onBack }: Pro
       return;
     }
     if (detail.templateErrors.length > 0) {
-      setError('Mẫu tin còn lỗi — hãy quay lại bước Mẫu tin để sửa.');
+      setError(
+        isFriendRequest
+          ? 'Lời chào kết bạn còn lỗi — hãy quay lại sửa Lời chào kết bạn.'
+          : 'Mẫu tin còn lỗi — hãy quay lại bước Mẫu tin để sửa.',
+      );
       return;
     }
-    if (!detail.attachmentValidation.ok) {
+    if (!isFriendRequest && !detail.attachmentValidation.ok) {
       setError('Tệp đính kèm chưa hợp lệ — hãy kiểm tra lại.');
       return;
     }
     if (validPending === 0) {
-      setError('Không có Người nhận hợp lệ để gửi.');
+      setError(isFriendRequest ? 'Không có Người nhận hợp lệ để gửi lời mời.' : 'Không có Người nhận hợp lệ để gửi.');
       return;
     }
     setBusy(true);
@@ -142,7 +153,7 @@ export function PreviewStep({ detail, minDelaySec, onDetailChange, onBack }: Pro
       onDetailChange(updated);
       setConfirmOpen(false);
     } catch (err) {
-      setConfirmError(errorText(err, 'Không bắt đầu được đợt gửi'));
+      setConfirmError(errorText(err, isFriendRequest ? 'Không bắt đầu được gửi lời mời' : 'Không bắt đầu được đợt gửi'));
     } finally {
       setBusy(false);
     }
@@ -155,9 +166,11 @@ export function PreviewStep({ detail, minDelaySec, onDetailChange, onBack }: Pro
     <section className="card step-card">
       <div className="step-heading">
         <div>
-          <h2>Bước 3 · Xem trước &amp; Gửi</h2>
+          <h2>{isFriendRequest ? 'Xem trước & Gửi lời mời kết bạn' : 'Bước 3 · Xem trước & Gửi'}</h2>
           <p className="muted">
-            Kiểm tra nội dung thực tế, cài đặt tốc độ gửi và xác nhận trước khi bắt đầu.
+            {isFriendRequest
+              ? 'Kiểm tra lời chào thực tế, cài đặt tốc độ gửi lời mời và xác nhận trước khi bắt đầu.'
+              : 'Kiểm tra nội dung thực tế, cài đặt tốc độ gửi và xác nhận trước khi bắt đầu.'}
           </p>
         </div>
       </div>
@@ -174,15 +187,15 @@ export function PreviewStep({ detail, minDelaySec, onDetailChange, onBack }: Pro
       )}
       {validPending > 200 && (
         <Notice kind="warning">
-          Đợt gửi có {validPending} Người nhận (hơn 200). Rủi ro bị Zalo giới hạn tần suất hoặc khoá tài khoản tăng cao; hãy
-          cân nhắc chia nhỏ hoặc tăng delay.
+          {isFriendRequest ? 'Đợt kết bạn' : 'Đợt gửi'} có {validPending} Người nhận (hơn 200). Rủi ro bị Zalo giới hạn tần
+          suất hoặc khoá tài khoản tăng cao; hãy cân nhắc chia nhỏ hoặc tăng delay.
         </Notice>
       )}
 
-      <div className="summary-grid five">
+      <div className={`summary-grid${isFriendRequest ? '' : ' five'}`}>
         <div className="summary-cell success">
           <span className="summary-value">{validPending}</span>
-          <span className="summary-label">Hợp lệ sẽ gửi</span>
+          <span className="summary-label">{isFriendRequest ? 'Hợp lệ sẽ gửi lời mời' : 'Hợp lệ sẽ gửi'}</span>
         </div>
         <div className="summary-cell danger">
           <span className="summary-value">{invalidCount}</span>
@@ -192,13 +205,15 @@ export function PreviewStep({ detail, minDelaySec, onDetailChange, onBack }: Pro
           <span className="summary-value">{duplicateCount}</span>
           <span className="summary-label">Trùng bỏ qua</span>
         </div>
-        <div className="summary-cell">
-          <span className="summary-value">{detail.attachments.length}</span>
-          <span className="summary-label">Tệp đính kèm</span>
-        </div>
+        {!isFriendRequest && (
+          <div className="summary-cell">
+            <span className="summary-value">{detail.attachments.length}</span>
+            <span className="summary-label">Tệp đính kèm</span>
+          </div>
+        )}
         <div className="summary-cell">
           <span className="summary-value">{estimatedMessages}</span>
-          <span className="summary-label">Tin dự kiến</span>
+          <span className="summary-label">{isFriendRequest ? 'Lời mời dự kiến' : 'Tin dự kiến'}</span>
         </div>
       </div>
 
@@ -259,9 +274,13 @@ export function PreviewStep({ detail, minDelaySec, onDetailChange, onBack }: Pro
       </div>
 
       <div className="preview-section">
-        <h3>Xem trước nội dung ({detail.preview.length} Người nhận đầu tiên)</h3>
+        <h3>
+          {isFriendRequest ? 'Xem trước lời chào' : 'Xem trước nội dung'} ({detail.preview.length} Người nhận đầu tiên)
+        </h3>
         {detail.preview.length === 0 ? (
-          <p className="muted">Chưa có bản xem trước — hãy kiểm tra lại Mẫu tin.</p>
+          <p className="muted">
+            Chưa có bản xem trước — hãy kiểm tra lại {isFriendRequest ? 'Lời chào kết bạn' : 'Mẫu tin'}.
+          </p>
         ) : (
           <div className="preview-list">
             {detail.preview.map((item) => (
@@ -325,7 +344,7 @@ export function PreviewStep({ detail, minDelaySec, onDetailChange, onBack }: Pro
 
       <div className="step-footer">
         <button type="button" className="btn btn-secondary" disabled={busy} onClick={onBack}>
-          Quay lại: Mẫu tin
+          Quay lại: {isFriendRequest ? 'Lời chào kết bạn' : 'Mẫu tin'}
         </button>
         <button
           type="button"
@@ -333,36 +352,50 @@ export function PreviewStep({ detail, minDelaySec, onDetailChange, onBack }: Pro
           disabled={busy || blockers.length > 0}
           onClick={() => void handleOpenConfirm()}
         >
-          Bắt đầu gửi...
+          {isFriendRequest ? 'Bắt đầu gửi lời mời...' : 'Bắt đầu gửi...'}
         </button>
       </div>
 
       {confirmOpen && (
         <div className="modal-backdrop" role="presentation">
           <div className="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-start-title">
-            <h3 id="confirm-start-title">Xác nhận bắt đầu gửi</h3>
+            <h3 id="confirm-start-title">
+              {isFriendRequest ? 'Xác nhận gửi lời mời kết bạn' : 'Xác nhận bắt đầu gửi'}
+            </h3>
             <ul className="confirm-list">
               <li>
-                Gửi tới <strong>{validPending}</strong> Người nhận hợp lệ.
+                {isFriendRequest ? 'Gửi lời mời kết bạn tới' : 'Gửi tới'} <strong>{validPending}</strong> Người nhận hợp lệ.
               </li>
               {skipped > 0 && (
                 <li>
                   Bỏ qua <strong>{skipped}</strong> dòng ({invalidCount} lỗi, {duplicateCount} trùng).
                 </li>
               )}
-              <li>
-                Tệp đính kèm: <strong>{detail.attachments.length}</strong> tệp · dự kiến{' '}
-                <strong>{estimatedMessages}</strong> tin.
-              </li>
+              {!isFriendRequest && (
+                <li>
+                  Tệp đính kèm: <strong>{detail.attachments.length}</strong> tệp · dự kiến{' '}
+                  <strong>{estimatedMessages}</strong> tin.
+                </li>
+              )}
               <li>
                 Delay {effectiveSettings.delayMinSec}–{effectiveSettings.delayMaxSec} giây; nghỉ{' '}
-                {effectiveSettings.pauseMinSec} phút sau mỗi {effectiveSettings.pauseEvery} Người nhận.
+                {effectiveSettings.pauseMinSec} phút sau mỗi {effectiveSettings.pauseEvery}{' '}
+                {isFriendRequest ? 'lời mời' : 'Người nhận'}.
               </li>
               <li>Thời gian dự kiến: {durationText}.</li>
             </ul>
             <Notice kind="warning">
-              <strong>Rủi ro:</strong> công cụ dùng <code>zca-js</code> không chính thức trên tài khoản Zalo chính. Zalo có
-              thể giới hạn tần suất hoặc khoá tài khoản. Đợt gửi sẽ tự tạm dừng nếu gặp tín hiệu giới hạn.
+              {isFriendRequest ? (
+                <>
+                  <strong>Rủi ro:</strong> gửi lời mời kết bạn hàng loạt có thể khiến Zalo tạm khoá tính năng kết bạn.
+                  Đợt kết bạn sẽ tự tạm dừng nếu gặp tín hiệu giới hạn.
+                </>
+              ) : (
+                <>
+                  <strong>Rủi ro:</strong> công cụ dùng <code>zca-js</code> không chính thức trên tài khoản Zalo chính. Zalo
+                  có thể giới hạn tần suất hoặc khoá tài khoản. Đợt gửi sẽ tự tạm dừng nếu gặp tín hiệu giới hạn.
+                </>
+              )}
             </Notice>
             {skipped > 0 && (
               <label className="checkbox-row">
@@ -390,7 +423,7 @@ export function PreviewStep({ detail, minDelaySec, onDetailChange, onBack }: Pro
                 disabled={busy || (skipped > 0 && !ackChecked)}
                 onClick={() => void handleConfirmStart()}
               >
-                {busy ? 'Đang bắt đầu...' : 'Xác nhận gửi'}
+                {busy ? 'Đang bắt đầu...' : isFriendRequest ? 'Xác nhận gửi lời mời' : 'Xác nhận gửi'}
               </button>
             </div>
           </div>

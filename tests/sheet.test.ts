@@ -79,7 +79,7 @@ describe('sheet files and samples', () => {
     expect(sheet.rows[0]?.rowIndex).toBe(2);
   });
 
-  test('restores the leading zero stripped from numeric phone cells in Excel', () => {
+  test('restores the leading zero stripped from numeric phone cells in Excel', async () => {
     const sheet = XLSX.utils.aoa_to_sheet([
       ['sdt', 'ten'],
       [938412345, 'An'],
@@ -89,7 +89,7 @@ describe('sheet files and samples', () => {
     const buffer = new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }));
     const parsed = parseSheetBuffer('danh-sach.xlsx', buffer);
     expect(parsed.rows[0]?.values.sdt).toBe('938412345');
-    const resolved = resolveRecipients(parsed.rows, parsed.headers, [
+    const resolved = await resolveRecipients(parsed.rows, parsed.headers, [
       { userId: 'u-an', displayName: 'An', zaloName: 'an', phoneNumber: '0938412345' },
     ]);
     expect(resolved[0]?.resolvedUid).toBe('u-an');

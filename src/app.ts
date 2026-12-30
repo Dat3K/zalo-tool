@@ -276,6 +276,17 @@ export function createApp(options: AppOptions): AppInstance {
       return json(batchService.createOrGetActiveBatch());
     }
 
+    const friendRequestMatch = /^\/api\/batches\/([^/]+)\/recipients\/([^/]+)\/friend-request$/.exec(pathname);
+    if (friendRequestMatch && method === 'POST') {
+      const batchId = decodeURIComponent(friendRequestMatch[1] ?? '');
+      const rawRecipientId = decodeURIComponent(friendRequestMatch[2] ?? '');
+      const recipientId = Number(rawRecipientId);
+      if (!Number.isInteger(recipientId) || recipientId <= 0) {
+        throw new AppError(400, 'Người nhận không hợp lệ.');
+      }
+      return json(await batchService.sendFriendRequestNow(batchId, recipientId));
+    }
+
     const attachmentMatch = /^\/api\/batches\/([^/]+)\/attachments\/([^/]+)$/.exec(pathname);
     if (attachmentMatch && method === 'DELETE') {
       const batchId = decodeURIComponent(attachmentMatch[1] ?? '');

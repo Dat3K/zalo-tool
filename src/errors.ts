@@ -1,4 +1,4 @@
-export type SendErrorKind = 'rate_limit' | 'recipient' | 'transient' | 'auth' | 'unknown';
+export type SendErrorKind = 'rate_limit' | 'needs_friend' | 'recipient' | 'transient' | 'auth' | 'unknown';
 
 /** Thrown by the gateway when Zalo accepts the request but returns no msgId (spam/rate-limit signal). */
 export class RateLimitSignalError extends Error {
@@ -12,7 +12,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function errorCode(err: unknown): number | null {
+export function errorCode(err: unknown): number | null {
   if (!isRecord(err)) return null;
   const code = err.code;
   if (typeof code === 'number' && Number.isFinite(code)) return code;
@@ -45,7 +45,7 @@ function errorText(err: unknown, depth = 0): string {
 
 const RATE_LIMIT_RE =
   /vượt quá số request|vuot qua so request|quá giới hạn|qua gioi han|rate[\s_-]?limit|too many requests|spam|tần suất|tan suat/i;
-const RECIPIENT_RE = /không thể nhận tin nhắn từ bạn|khong the nhan tin nhan tu ban/i;
+const NEEDS_FRIEND_RE = /không thể nhận tin nhắn từ bạn|khong the nhan tin nhan tu ban/i;
 const AUTH_RE = /not logged in|chưa đăng nhập|session expired|phiên đăng nhập[^.]*hết hạn|mất phiên|đăng nhập thất bại/i;
 const TRANSIENT_RE =
   /fetch failed|econn|etimedout|econnreset|econnrefused|enotfound|eai_again|socket|network|timeout|timed out|temporar|bad gateway|service unavailable|\b50[234]\b/i;
@@ -58,7 +58,8 @@ export function classifySendError(err: unknown): SendErrorKind {
   const text = errorText(err);
 
   if (code === 221 || RATE_LIMIT_RE.test(text)) return 'rate_limit';
-  if (code === 123 || RECIPIENT_RE.test(text)) return 'recipient';
+  if (NEEDS_FRIEND_RE.test(text)) return 'needs_friend';
+  if (code === 123) return 'recipient';
   if (AUTH_RE.test(text)) return 'auth';
   if (code === null && (err instanceof TypeError || TRANSIENT_RE.test(text))) return 'transient';
   return 'unknown';

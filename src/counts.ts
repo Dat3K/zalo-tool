@@ -9,6 +9,8 @@ export const RECIPIENT_STATUSES: RecipientStatus[] = [
   'partial',
   'failed',
   'held',
+  'needs_friend',
+  'already_friend',
 ];
 
 export function emptyRecipientCounts(): RecipientCounts {
@@ -21,5 +23,7 @@ export function emptyRecipientCounts(): RecipientCounts {
     partial: 0,
     failed: 0,
     held: 0,
+    needs_friend: 0,
+    already_friend: 0,
   };
 }

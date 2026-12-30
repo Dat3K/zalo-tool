@@ -24,10 +24,15 @@ import { Notice } from './components/bits';
 type MainView = 'active' | 'history' | 'history-detail';
 type WizardStep = 'import' | 'template' | 'preview';
 
-const WIZARD_STEPS: { key: WizardStep; label: string }[] = [
+const SEND_WIZARD_STEPS: { key: WizardStep; label: string }[] = [
   { key: 'import', label: '1. Danh sách' },
   { key: 'template', label: '2. Mẫu tin & tệp' },
   { key: 'preview', label: '3. Xem trước & gửi' },
+];
+
+const FRIEND_WIZARD_STEPS: { key: WizardStep; label: string }[] = [
+  { key: 'template', label: '1. Lời chào kết bạn' },
+  { key: 'preview', label: '2. Xem trước & gửi' },
 ];
 
 export default function App() {
@@ -282,6 +287,22 @@ export default function App() {
     }
   }
 
+  async function handleOpenBatch(id: string) {
+    setGlobalError(null);
+    try {
+      const loaded = await getBatch(id);
+      if (loaded.status === 'completed') {
+        setHistoryDetail(loaded);
+        setView('history-detail');
+      } else {
+        setDetail(loaded);
+        setView('active');
+      }
+    } catch (err) {
+      setGlobalError(errorText(err, 'Không mở được đợt liên kết'));
+    }
+  }
+
   if (installingVersion) {
     return <UpdateInstallingScreen targetVersion={installingVersion} />;
   }
@@ -333,6 +354,7 @@ export default function App() {
     update.status === 'downloading' ||
     update.status === 'installing' ||
     update.status === 'ready';
+  const effectiveStep: WizardStep = detail?.kind === 'friend_request' && step === 'import' ? 'template' : step;
 
   return (
     <div className="app-shell">
@@ -423,6 +445,7 @@ export default function App() {
           <ReportView
             detail={historyDetail}
             readOnly
+            onOpenBatch={(id) => void handleOpenBatch(id)}
             onBackToHistory={() => {
               setView('history');
               setHistoryDetail(null);
@@ -442,7 +465,7 @@ export default function App() {
             {detail && detail.status === 'draft' ? (
               <>
                 <div className="wizard-steps" role="tablist" aria-label="Các bước soạn đợt gửi">
-                  {WIZARD_STEPS.map((item) => {
+                  {(detail.kind === 'friend_request' ? FRIEND_WIZARD_STEPS : SEND_WIZARD_STEPS).map((item) => {
                     const enabled =
                       item.key === 'import'
                         ? true
@@ -451,7 +474,7 @@ export default function App() {
                           : detail.recipients.length > 0 &&
                           detail.template.trim() !== '' &&
                           detail.templateErrors.length === 0;
-                    const active = step === item.key;
+                    const active = effectiveStep === item.key;
                     return (
                       <button
                         key={item.key}
@@ -468,14 +491,14 @@ export default function App() {
                   })}
                 </div>
 
-                {step === 'import' && (
+                {effectiveStep === 'import' && detail.kind === 'send' && (
                   <ImportStep
                     detail={detail}
                     onDetailChange={setDetail}
                     onNext={() => setStep('template')}
                   />
                 )}
-                {step === 'template' && (
+                {effectiveStep === 'template' && (
                   <TemplateStep
                     detail={detail}
                     limits={state.limits}
@@ -484,7 +507,7 @@ export default function App() {
                     onNext={() => setStep('preview')}
                   />
                 )}
-                {step === 'preview' && (
+                {effectiveStep === 'preview' && (
                   <PreviewStep
                     detail={detail}
                     minDelaySec={state.minDelaySec}
@@ -494,7 +517,12 @@ export default function App() {
                 )}
               </>
             ) : detail ? (
-              <ReportView detail={detail} onDetailChange={setDetail} onNewBatch={() => void handleNewBatch()} />
+              <ReportView
+                detail={detail}
+                onDetailChange={setDetail}
+                onNewBatch={() => void handleNewBatch()}
+                onOpenBatch={(id) => void handleOpenBatch(id)}
+              />
             ) : creating || detailLoading ? (
               <div className="card welcome-card">
                 <p className="muted">{creating ? 'Đang tạo đợt gửi mới...' : 'Đang tải đợt gửi...'}</p>
@@ -503,13 +531,15 @@ export default function App() {
               <div className="card welcome-card">
                 <h1>Bắt đầu đợt gửi mới</h1>
                 <p className="muted">
-                  Tạo Đợt gửi để nhập danh sách Người nhận, soạn Mẫu tin có placeholder và biến thể, xem trước rồi gửi.
+                  Tạo Đợt gửi để nhập danh sách Người nhận (bạn bè và người lạ), soạn Mẫu tin có placeholder và biến thể,
+                  xem trước rồi gửi. Người chặn tin nhắn từ người lạ được tự động chuyển sang Đợt kết bạn riêng.
                 </p>
                 <ol className="welcome-steps">
-                  <li>Nhập file CSV/Excel danh sách liên hệ đã đồng ý nhận tin.</li>
+                  <li>Nhập file CSV/Excel danh sách liên hệ (bạn bè và người lạ).</li>
                   <li>Soạn Mẫu tin và thêm ảnh/tệp đính kèm dùng chung.</li>
                   <li>Xem trước, đặt tốc độ gửi và xác nhận.</li>
                   <li>Theo dõi trạng thái từng Người nhận; tạm dừng / tiếp tục khi cần.</li>
+                  <li>Người bị chặn tin nhắn người lạ sang Đợt kết bạn để gửi lời mời riêng.</li>
                 </ol>
                 <button
                   type="button"

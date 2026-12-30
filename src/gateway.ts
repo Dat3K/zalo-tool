@@ -5,6 +5,7 @@ import type { AccountInfo, SessionLimits } from '../shared/types';
 import { RateLimitSignalError } from './errors';
 import type { FriendRecord } from './friends';
 import { imageMetadataGetter } from './imageMetadata';
+import { normalizePhone } from './phone';
 
 export interface SendStageResult {
   msgIds: string[];
@@ -19,13 +20,15 @@ export interface SendGateway {
 export interface AccountGateway extends SendGateway {
   fetchAccountInfo(): Promise<AccountInfo>;
   getAllFriends(): Promise<FriendRecord[]>;
+  findUser(phone: string): Promise<FriendRecord | null>;
+  sendFriendRequest(uid: string, message: string): Promise<void>;
   getSharefileLimits(): SessionLimits;
   logout(): Promise<void>;
 }
 
 export type ZaloApiLike = Pick<
   ZaloApi,
-  'sendMessage' | 'getContext' | 'getAllFriends' | 'fetchAccountInfo' | 'logout'
+  'sendMessage' | 'getContext' | 'getAllFriends' | 'findUser' | 'sendFriendRequest' | 'fetchAccountInfo' | 'logout'
 >;
 
 export function createZaloClient(): Zalo {
@@ -116,6 +119,21 @@ export class RealZaloGateway implements AccountGateway {
       }));
   }
 
+  async findUser(phone: string): Promise<FriendRecord | null> {
+    const user = await this.api.findUser(phone);
+    if (!user || !user.uid) return null;
+    return {
+      userId: String(user.uid),
+      displayName: String(user.display_name ?? ''),
+      zaloName: String(user.zalo_name ?? ''),
+      phoneNumber: '',
+    };
+  }
+
+  async sendFriendRequest(uid: string, message: string): Promise<void> {
+    await this.api.sendFriendRequest(message, uid);
+  }
+
   getSharefileLimits(): SessionLimits {
     const sharefile = this.api.getContext().settings.features.sharefile;
     return {
@@ -146,6 +164,13 @@ export class MockGatewayError extends Error {
   }
 }
 
+export const MOCK_STRANGERS: FriendRecord[] = [
+  { userId: 'mock-stranger-open', displayName: 'Người Lạ Mở', zaloName: 'stranger.open', phoneNumber: '0911000001' },
+  { userId: 'mock-stranger-blocked', displayName: 'Người Lạ Chặn Tin', zaloName: 'stranger.blocked', phoneNumber: '0911000002' },
+  { userId: 'mock-stranger-fr-fail', displayName: 'Người Lạ Lỗi Kết Bạn', zaloName: 'stranger.frfail', phoneNumber: '0911000003' },
+  { userId: 'mock-stranger-blocked-once', displayName: 'Người Lạ Lỗi Một Lần', zaloName: 'stranger.blockedonce', phoneNumber: '0911000004' },
+];
+
 export const MOCK_FRIENDS: FriendRecord[] = [
   { userId: 'mock-friend-1', displayName: 'Nguyễn Văn An', zaloName: 'an.nguyen', phoneNumber: '0900000001' },
   { userId: 'mock-friend-2', displayName: 'Trần Thị Bình', zaloName: 'binh.tran', phoneNumber: '0900000002' },
@@ -165,6 +190,7 @@ export class MockZaloGateway implements AccountGateway {
   private counter = 0;
   private transientFailures = new Map<string, number>();
   private onceRateLimits = new Set<string>();
+  private friendRequestOnceFailures = new Set<string>();
 
   constructor(options: { friends?: FriendRecord[]; limits?: SessionLimits } = {}) {
     this.friendList = options.friends ?? MOCK_FRIENDS;
@@ -195,7 +221,13 @@ export class MockZaloGateway implements AccountGateway {
       }
     }
     if (uid === 'mock-fail') throw new MockGatewayError('Lỗi gửi tin giả lập', 999);
-    if (uid === 'mock-blocked') throw new MockGatewayError('Không thể nhận tin nhắn từ bạn', 123);
+    if (
+      uid === 'mock-blocked' ||
+      uid === 'mock-stranger-blocked' ||
+      uid === 'mock-stranger-blocked-once'
+    ) {
+      throw new MockGatewayError('Không thể nhận tin nhắn từ bạn', 123);
+    }
     if (uid === 'mock-transient-once') {
       const key = `${uid}:${stage}`;
       const count = this.transientFailures.get(key) ?? 0;
@@ -227,6 +259,24 @@ export class MockZaloGateway implements AccountGateway {
 
   async getAllFriends(): Promise<FriendRecord[]> {
     return this.friendList.map((friend) => ({ ...friend }));
+  }
+
+  async findUser(phone: string): Promise<FriendRecord | null> {
+    const target = normalizePhone(phone);
+    if (!target) return null;
+    const found = [...this.friendList, ...MOCK_STRANGERS].find(
+      (user) => normalizePhone(user.phoneNumber) === target,
+    );
+    return found ? { ...found } : null;
+  }
+
+  async sendFriendRequest(uid: string, _message: string): Promise<void> {
+    if (uid === 'mock-stranger-fr-fail') throw new MockGatewayError('Không thể gửi lời mời kết bạn', 215);
+    if (uid === 'mock-stranger-blocked-once' && !this.friendRequestOnceFailures.has(uid)) {
+      this.friendRequestOnceFailures.add(uid);
+      throw new MockGatewayError('Tạm thời không gửi được lời mời', 215);
+    }
+    if (uid === 'mock-ratelimit') throw new MockGatewayError('Vượt quá số request cho phép', 221);
   }
 
   getSharefileLimits(): SessionLimits {

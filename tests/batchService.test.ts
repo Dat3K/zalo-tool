@@ -38,7 +38,7 @@ function catchAppError(operation: () => unknown): AppError {
 }
 
 interface GatewayCall {
-  stage: 'text' | 'caption' | 'attachments';
+  stage: 'text' | 'caption' | 'attachments' | 'friend-request';
   uid: string;
   text?: string;
   paths?: string[];
@@ -51,6 +51,8 @@ class FakeGateway implements AccountGateway {
   textHandler: ((uid: string, text: string) => Promise<SendStageResult>) | null = null;
   captionHandler: ((uid: string, text: string, imagePath: string) => Promise<SendStageResult>) | null = null;
   attachmentsHandler: ((uid: string, paths: string[]) => Promise<SendStageResult>) | null = null;
+  friendRequestHandler: ((uid: string, message: string) => Promise<void>) | null = null;
+  findUserHandler: ((phone: string) => Promise<FriendRecord | null>) | null = null;
   private counter = 0;
 
   constructor(friends: FriendRecord[]) {
@@ -81,6 +83,16 @@ class FakeGateway implements AccountGateway {
 
   async getAllFriends(): Promise<FriendRecord[]> {
     return this.friends.map((friend) => ({ ...friend }));
+  }
+
+  async findUser(phone: string): Promise<FriendRecord | null> {
+    if (this.findUserHandler) return this.findUserHandler(phone);
+    return null;
+  }
+
+  async sendFriendRequest(uid: string, message: string): Promise<void> {
+    this.calls.push({ stage: 'friend-request', uid, text: message });
+    if (this.friendRequestHandler) return this.friendRequestHandler(uid, message);
   }
 
   getSharefileLimits(): SessionLimits {
@@ -133,6 +145,7 @@ function createHarness(minDelaySec = 0): Harness {
       friends: gateway.friends.map((friend) => ({ ...friend })),
       syncedAt: nowValue,
     }),
+    findUserByPhone: async (phone: string) => gateway.findUser(phone),
   };
   const service = new BatchService({
     store,
@@ -361,7 +374,7 @@ describe('error handling and retries', () => {
     expect(failed?.error).toContain('fetch failed');
   });
 
-  test('recipient error code 123 fails without retry and continues', async () => {
+  test('blocked-stranger message marks needs_friend, keeps the source row, and creates a friend-request batch on completion', async () => {
     const h = createHarness();
     h.gateway.textHandler = async (uid) => {
       if (uid === 'u1') throw Object.assign(new Error('Không thể nhận tin nhắn từ bạn'), { code: 123 });
@@ -373,11 +386,48 @@ describe('error handling and retries', () => {
     });
     const done = await runToIdle(h, detail.id);
     expect(done.status).toBe('completed');
-    expect(done.counts.failed).toBe(1);
+    expect(done.counts.needs_friend).toBe(1);
     expect(done.counts.sent).toBe(1);
+    expect(done.sendableCount).toBe(1);
+    expect(done.processedCount).toBe(1);
     expect(h.gateway.calls.filter((call) => call.uid === 'u1').length).toBe(1);
+    const blocked = done.recipients.find((recipient) => recipient.displayName === 'An');
+    expect(blocked?.status).toBe('needs_friend');
+    expect(blocked?.error).toContain('Không thể nhận tin nhắn từ bạn');
+    expect(done.friendBatchId).toBeTruthy();
+
+    const friend = h.service.getBatchDetail(done.friendBatchId ?? '');
+    expect(friend.kind).toBe('friend_request');
+    expect(friend.sourceBatchId).toBe(detail.id);
+    expect(friend.status).toBe('draft');
+    expect(friend.template).toBe('');
+    expect(friend.recipients).toHaveLength(1);
+    expect(friend.recipients[0]).toMatchObject({
+      rowIndex: 2,
+      resolvedUid: 'u1',
+      displayName: 'An',
+      status: 'pending',
+    });
+    expect(friend.recipients[0]?.rawData.ten).toBe('An');
+    expect(h.store.getActiveBatch()?.id).toBe(friend.id);
+  });
+
+  test('recipient code 123 with another message stays failed without creating a friend batch', async () => {
+    const h = createHarness();
+    h.gateway.textHandler = async (uid) => {
+      if (uid === 'u1') throw Object.assign(new Error('Người nhận không hợp lệ'), { code: 123 });
+      return { msgIds: ['ok'] };
+    };
+    const detail = await setupBatch(h, {
+      rows: [',0900000001,An,Goi A', ',0900000002,Bình,Goi B'],
+      template: 'Chào {{ten}}',
+    });
+    const done = await runToIdle(h, detail.id);
+    expect(done.counts.failed).toBe(1);
+    expect(done.counts.needs_friend).toBe(0);
+    expect(done.friendBatchId).toBeNull();
     const failed = done.recipients.find((recipient) => recipient.displayName === 'An');
-    expect(failed?.error).toContain('Không thể nhận tin nhắn từ bạn');
+    expect(failed?.status).toBe('failed');
     expect(failed?.error).toContain('mã 123');
   });
 });
@@ -614,5 +664,332 @@ describe('validation and attachments', () => {
     detail = h.service.deleteAttachment(created.id, attachmentId);
     expect(detail.attachments.length).toBe(1);
     expect(detail.attachments[0]?.name).toBe('tai-lieu.pdf');
+  });
+});
+
+describe('stranger resolution and friend-request batches', () => {
+  test('resolves non-friend phone via findUser and non-friend UID directly', async () => {
+    const h = createHarness();
+    const lookupPhones: string[] = [];
+    h.gateway.findUserHandler = async (phone) => {
+      lookupPhones.push(phone);
+      if (phone === '0911000001') {
+        return { userId: 'stranger-1', displayName: 'Người Lạ', zaloName: 'la', phoneNumber: '' };
+      }
+      return null;
+    };
+    const detail = await setupBatch(h, {
+      rows: [',0911000001,Lạ,Goi L', 'stranger-uid,,Lạ UID,Goi U', ',0911000099,Không có,Goi X'],
+      template: 'Chào {{ten}}',
+    });
+    expect(detail.counts.pending).toBe(2);
+    expect(detail.counts.invalid).toBe(1);
+    expect(lookupPhones).toEqual(['0911000001', '0911000099']);
+    const byPhone = detail.recipients.find((recipient) => recipient.rowIndex === 2);
+    expect(byPhone).toMatchObject({ resolvedUid: 'stranger-1', displayName: 'Người Lạ', status: 'pending' });
+    const byUid = detail.recipients.find((recipient) => recipient.rowIndex === 3);
+    expect(byUid).toMatchObject({ resolvedUid: 'stranger-uid', displayName: 'stranger-uid', status: 'pending' });
+    const invalid = detail.recipients.find((recipient) => recipient.rowIndex === 4);
+    expect(invalid?.status).toBe('invalid');
+    expect(invalid?.identityError).toContain('Không tìm thấy người dùng Zalo');
+    const done = await runToIdle(h, detail.id);
+    expect(done.status).toBe('completed');
+    expect(done.counts.sent).toBe(2);
+    expect(h.gateway.calls.map((call) => call.uid)).toEqual(['stranger-1', 'stranger-uid']);
+  });
+
+  test('dedupes phone lookups per import and aborts import on rate-limit lookup errors', async () => {
+    const h = createHarness();
+    let lookups = 0;
+    h.gateway.findUserHandler = async () => {
+      lookups++;
+      return { userId: 'stranger-1', displayName: 'Lạ', zaloName: '', phoneNumber: '' };
+    };
+    const created = h.service.createOrGetActiveBatch();
+    const first = await h.service.importFile(
+      created.id,
+      'list.csv',
+      encodeCsv([',0911000001,Lạ A,x', ',+84911000001,Lạ B,y']),
+    );
+    expect(lookups).toBe(1);
+    expect(first.counts.pending).toBe(1);
+    expect(first.counts.duplicate).toBe(1);
+
+    h.gateway.findUserHandler = async () => {
+      throw Object.assign(new Error('Vượt quá số request cho phép'), { code: 221 });
+    };
+    const error = await h.service
+      .importFile(created.id, 'list2.csv', encodeCsv([',0911000099,Lỗi,x']))
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(AppError);
+    if (error instanceof AppError) {
+      expect(error.status).toBe(502);
+      expect(error.message).toContain('Không tra cứu được số điện thoại');
+    }
+    const unchanged = h.service.getBatchDetail(created.id);
+    expect(unchanged.recipients.map((recipient) => recipient.resolvedUid)).toEqual(['stranger-1', 'stranger-1']);
+  });
+
+  test('caption-stage blocked error marks needs_friend; attachment-stage error after text stays partial', async () => {
+    const h = createHarness();
+    h.gateway.captionHandler = async () => {
+      throw Object.assign(new Error('Không thể nhận tin nhắn từ bạn'), { code: 123 });
+    };
+    const captionBatch = await setupBatch(h, {
+      rows: [',0900000001,An,Goi A'],
+      template: 'Chào {{ten}}',
+      attachments: [{ name: 'anh.png', buffer: PNG_BYTES }],
+    });
+    const captionDone = await runToIdle(h, captionBatch.id);
+    expect(captionDone.counts.needs_friend).toBe(1);
+    expect(captionDone.recipients[0]?.status).toBe('needs_friend');
+    expect(captionDone.friendBatchId).toBeTruthy();
+    expect(h.gateway.calls.map((call) => call.stage)).toEqual(['caption']);
+
+    const h2 = createHarness();
+    h2.gateway.attachmentsHandler = async () => {
+      throw Object.assign(new Error('Không thể nhận tin nhắn từ bạn'), { code: 123 });
+    };
+    const attachBatch = await setupBatch(h2, {
+      rows: [',0900000001,An,Goi A'],
+      template: 'Chào {{ten}}',
+      attachments: [{ name: 'tai-lieu.pdf', buffer: PDF_BYTES }],
+    });
+    const attachDone = await runToIdle(h2, attachBatch.id);
+    expect(attachDone.counts.partial).toBe(1);
+    expect(attachDone.counts.needs_friend).toBe(0);
+    expect(attachDone.friendBatchId).toBeNull();
+    expect(attachDone.recipients[0]?.status).toBe('partial');
+    expect(attachDone.recipients[0]?.textSent).toBe(true);
+  });
+
+  test('greeting validates rendered length at 150 Unicode characters and is required before start', async () => {
+    const h = createHarness();
+    h.gateway.textHandler = async () => {
+      throw Object.assign(new Error('Không thể nhận tin nhắn từ bạn'), { code: 123 });
+    };
+    const source = await setupBatch(h, { rows: ['s1,,Lạ Một,Goi A'], template: 'Chào {{ten}}' });
+    const sourceDone = await runToIdle(h, source.id);
+    const friendId = sourceDone.friendBatchId;
+    if (!friendId) throw new Error('missing friend batch');
+    expect(catchAppError(() => h.service.startBatch(friendId, true)).status).toBe(400);
+
+    const tooLong = h.service.setTemplate(friendId, 'ạ'.repeat(151));
+    expect(tooLong.templateErrors).toEqual([]);
+    expect(tooLong.counts.invalid).toBe(1);
+    expect(tooLong.recipients[0]?.status).toBe('invalid');
+    expect(tooLong.recipients[0]?.renderError).toContain('150');
+
+    const exact = h.service.setTemplate(friendId, 'ạ'.repeat(150));
+    expect(exact.counts.pending).toBe(1);
+    expect(exact.recipients[0]?.renderedText).toBe('ạ'.repeat(150));
+
+    const withPlaceholder = h.service.setTemplate(friendId, 'Chào {{ten}}, kết bạn nhé');
+    expect(withPlaceholder.templateErrors).toEqual([]);
+    expect(withPlaceholder.recipients[0]?.status).toBe('pending');
+    expect(withPlaceholder.recipients[0]?.renderedText).toBe('Chào Lạ Một, kết bạn nhé');
+    expect(
+      catchAppError(() => h.service.addAttachments(friendId, [{ name: 'a.pdf', buffer: PDF_BYTES }])).status,
+    ).toBe(409);
+    const sourceRecipientId = source.recipients[0]?.id;
+    if (sourceRecipientId === undefined) throw new Error('missing source recipient');
+    const wrongKind = await h.service.sendFriendRequestNow(source.id, sourceRecipientId).catch((err: unknown) => err);
+    expect(wrongKind).toBeInstanceOf(AppError);
+    if (wrongKind instanceof AppError) expect(wrongKind.status).toBe(400);
+  });
+
+  test('sends friend requests with success, 225, 222 and already-friend outcomes', async () => {
+    const h = createHarness();
+    h.gateway.textHandler = async () => {
+      throw Object.assign(new Error('Không thể nhận tin nhắn từ bạn'), { code: 123 });
+    };
+    const source = await setupBatch(h, {
+      rows: ['s1,,Lạ 1,Goi A', 's2,,Lạ 2,Goi B', 's3,,Lạ 3,Goi C', 's4,,Lạ 4,Goi D'],
+      template: 'Chào {{ten}}',
+    });
+    const sourceDone = await runToIdle(h, source.id);
+    const friendId = sourceDone.friendBatchId;
+    if (!friendId) throw new Error('missing friend batch');
+    h.service.setTemplate(friendId, 'Chào {{ten}}, kết bạn nhé');
+    h.gateway.friends.push({ userId: 's4', displayName: 'Đã Là Bạn', zaloName: '', phoneNumber: '' });
+    h.gateway.friendRequestHandler = async (uid) => {
+      if (uid === 's2') throw Object.assign(new Error('Đã là bạn bè'), { code: 225 });
+      if (uid === 's3') throw Object.assign(new Error('Họ đã gửi lời mời trước'), { code: 222 });
+    };
+    h.service.updateSettings(friendId, { delayMinSec: 0, delayMaxSec: 0, pauseEvery: 100, pauseMinSec: 0 });
+    const done = await runToIdle(h, friendId);
+    expect(done.status).toBe('completed');
+    const byUid = new Map(done.recipients.map((recipient) => [recipient.resolvedUid, recipient]));
+    expect(byUid.get('s1')?.status).toBe('sent');
+    expect(byUid.get('s2')?.status).toBe('already_friend');
+    expect(byUid.get('s3')?.status).toBe('sent');
+    expect(byUid.get('s4')?.status).toBe('already_friend');
+    expect(done.counts.sent).toBe(2);
+    expect(done.counts.already_friend).toBe(2);
+    expect(done.processedCount).toBe(4);
+    expect(done.sendableCount).toBe(4);
+    expect(
+      h.gateway.calls
+        .filter((call) => call.stage === 'friend-request')
+        .map((call) => call.uid),
+    ).toEqual(['s1', 's2', 's3']);
+    expect(
+      h.gateway.calls.find((call) => call.stage === 'friend-request' && call.uid === 's1')?.text,
+    ).toBe('Chào Lạ 1, kết bạn nhé');
+  });
+
+  test('215 marks failed and can be retried manually via sendFriendRequestNow', async () => {
+    const h = createHarness();
+    h.gateway.textHandler = async () => {
+      throw Object.assign(new Error('Không thể nhận tin nhắn từ bạn'), { code: 123 });
+    };
+    const source = await setupBatch(h, { rows: ['s1,,Lạ 1,Goi A'], template: 'Chào {{ten}}' });
+    const sourceDone = await runToIdle(h, source.id);
+    const friendId = sourceDone.friendBatchId;
+    if (!friendId) throw new Error('missing friend batch');
+    h.service.setTemplate(friendId, 'Chào {{ten}}, kết bạn nhé');
+    h.service.updateSettings(friendId, { delayMinSec: 0, delayMaxSec: 0, pauseEvery: 10, pauseMinSec: 0 });
+    h.gateway.friendRequestHandler = async () => {
+      throw Object.assign(new Error('Người nhận có thể đã chặn bạn'), { code: 215 });
+    };
+    const failedDone = await runToIdle(h, friendId);
+    expect(failedDone.status).toBe('completed');
+    expect(failedDone.recipients[0]?.status).toBe('failed');
+    expect(failedDone.recipients[0]?.error).toContain('mã 215');
+
+    const recipientId = failedDone.recipients[0]?.id;
+    if (recipientId === undefined) throw new Error('missing recipient');
+    h.gateway.friendRequestHandler = async () => { };
+    const retried = await h.service.sendFriendRequestNow(friendId, recipientId);
+    expect(retried.status).toBe('completed');
+    expect(retried.recipients[0]?.status).toBe('sent');
+    expect(retried.counts.sent).toBe(1);
+  });
+
+  test('manual send works in draft and completes the batch when no pending remain', async () => {
+    const h = createHarness();
+    h.gateway.textHandler = async () => {
+      throw Object.assign(new Error('Không thể nhận tin nhắn từ bạn'), { code: 123 });
+    };
+    const source = await setupBatch(h, {
+      rows: ['s1,,Lạ 1,Goi A', 's2,,Lạ 2,Goi B'],
+      template: 'Chào {{ten}}',
+    });
+    const sourceDone = await runToIdle(h, source.id);
+    const friendId = sourceDone.friendBatchId;
+    if (!friendId) throw new Error('missing friend batch');
+    h.service.setTemplate(friendId, 'Chào {{ten}}, kết bạn nhé');
+    const draft = h.service.getBatchDetail(friendId);
+    expect(draft.status).toBe('draft');
+    const [first, second] = draft.recipients;
+    if (!first || !second) throw new Error('missing recipients');
+    const afterFirst = await h.service.sendFriendRequestNow(friendId, first.id);
+    expect(afterFirst.status).toBe('draft');
+    expect(afterFirst.recipients.find((recipient) => recipient.id === first.id)?.status).toBe('sent');
+    const afterSecond = await h.service.sendFriendRequestNow(friendId, second.id);
+    expect(afterSecond.status).toBe('completed');
+    expect(afterSecond.counts.sent).toBe(2);
+  });
+
+  test('manual send is rejected while the batch is running', async () => {
+    const h = createHarness();
+    h.gateway.textHandler = async () => {
+      throw Object.assign(new Error('Không thể nhận tin nhắn từ bạn'), { code: 123 });
+    };
+    const source = await setupBatch(h, {
+      rows: ['s1,,Lạ 1,Goi A', 's2,,Lạ 2,Goi B'],
+      template: 'Chào {{ten}}',
+    });
+    const sourceDone = await runToIdle(h, source.id);
+    const friendId = sourceDone.friendBatchId;
+    if (!friendId) throw new Error('missing friend batch');
+    h.service.setTemplate(friendId, 'Chào {{ten}}');
+    h.service.updateSettings(friendId, { delayMinSec: 1, delayMaxSec: 1, pauseEvery: 10, pauseMinSec: 0 });
+    const detail = h.service.getBatchDetail(friendId);
+    const secondId = detail.recipients[1]?.id;
+    if (secondId === undefined) throw new Error('missing recipient');
+    const manualPromises: Promise<BatchDetail>[] = [];
+    h.setSleepHook(() => {
+      if (manualPromises.length === 0) manualPromises.push(h.service.sendFriendRequestNow(friendId, secondId));
+    });
+    h.service.startBatch(friendId, true);
+    await h.service.waitForIdle(friendId);
+    const manualPromise = manualPromises[0];
+    if (!manualPromise) throw new Error('manual send was not triggered while running');
+    const runningError = await manualPromise.catch((err: unknown) => err);
+    expect(runningError).toBeInstanceOf(AppError);
+    if (runningError instanceof AppError) expect(runningError.status).toBe(409);
+  });
+
+  test('manual send is rejected during rate-limit cooldown and allowed after cooldown', async () => {
+    const h = createHarness();
+    h.gateway.textHandler = async () => {
+      throw Object.assign(new Error('Không thể nhận tin nhắn từ bạn'), { code: 123 });
+    };
+    const source = await setupBatch(h, {
+      rows: ['s1,,Lạ 1,Goi A', 's2,,Lạ 2,Goi B'],
+      template: 'Chào {{ten}}',
+    });
+    const sourceDone = await runToIdle(h, source.id);
+    const friendId = sourceDone.friendBatchId;
+    if (!friendId) throw new Error('missing friend batch');
+    h.service.setTemplate(friendId, 'Chào {{ten}}');
+    h.service.updateSettings(friendId, { delayMinSec: 0, delayMaxSec: 0, pauseEvery: 10, pauseMinSec: 0 });
+    let failOnce = true;
+    h.gateway.friendRequestHandler = async (uid) => {
+      if (uid === 's1' && failOnce) {
+        failOnce = false;
+        throw Object.assign(new Error('Vượt quá số request cho phép'), { code: 221 });
+      }
+    };
+    const stopped = await runToIdle(h, friendId);
+    expect(stopped.status).toBe('rate_limited');
+    expect(stopped.counts.held).toBe(1);
+    const held = stopped.recipients.find((recipient) => recipient.status === 'held');
+    if (!held) throw new Error('missing held recipient');
+    const blocked = await h.service.sendFriendRequestNow(friendId, held.id).catch((err: unknown) => err);
+    expect(blocked).toBeInstanceOf(AppError);
+    if (blocked instanceof AppError) {
+      expect(blocked.status).toBe(409);
+      expect(blocked.extra?.cooldownUntil).toBe(stopped.cooldownUntil);
+    }
+    h.advance(60_001);
+    const sent = await h.service.sendFriendRequestNow(friendId, held.id);
+    expect(sent.recipients.find((recipient) => recipient.id === held.id)?.status).toBe('sent');
+  });
+
+  test('pause and resume work for a friend-request batch', async () => {
+    const h = createHarness();
+    h.gateway.textHandler = async () => {
+      throw Object.assign(new Error('Không thể nhận tin nhắn từ bạn'), { code: 123 });
+    };
+    const source = await setupBatch(h, {
+      rows: ['s1,,Lạ 1,Goi A', 's2,,Lạ 2,Goi B'],
+      template: 'Chào {{ten}}',
+    });
+    const sourceDone = await runToIdle(h, source.id);
+    const friendId = sourceDone.friendBatchId;
+    if (!friendId) throw new Error('missing friend batch');
+    h.service.setTemplate(friendId, 'Chào {{ten}}');
+    h.service.updateSettings(friendId, { delayMinSec: 1, delayMaxSec: 1, pauseEvery: 10, pauseMinSec: 0 });
+    let pausedOnce = false;
+    h.setSleepHook(() => {
+      if (!pausedOnce) {
+        pausedOnce = true;
+        h.service.pauseBatch(friendId);
+      }
+    });
+    h.service.startBatch(friendId, true);
+    await h.service.waitForIdle(friendId);
+    const paused = h.service.getBatchDetail(friendId);
+    expect(paused.status).toBe('paused');
+    expect(paused.counts.sent).toBe(1);
+    expect(paused.counts.pending).toBe(1);
+    h.setSleepHook(null);
+    h.service.resumeBatch(friendId);
+    await h.service.waitForIdle(friendId);
+    const done = h.service.getBatchDetail(friendId);
+    expect(done.status).toBe('completed');
+    expect(done.counts.sent).toBe(2);
   });
 });

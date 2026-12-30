@@ -13,23 +13,26 @@ export function HistoryView({ history, loadingId, onSelect }: Props) {
     <section className="card step-card">
       <div className="step-heading">
         <div>
-          <h2>Lịch sử Đợt gửi</h2>
-          <p className="muted">Các đợt gửi đã hoàn tất. Bấm "Xem báo cáo" để xem trạng thái từng Người nhận.</p>
+          <h2>Lịch sử Đợt gửi &amp; Đợt kết bạn</h2>
+          <p className="muted">Các đợt đã hoàn tất. Bấm "Xem báo cáo" để xem trạng thái từng Người nhận.</p>
         </div>
       </div>
 
       {history.length === 0 ? (
-        <Notice kind="info">Chưa có đợt gửi nào hoàn tất.</Notice>
+        <Notice kind="info">Chưa có đợt nào hoàn tất.</Notice>
       ) : (
         <div className="table-wrap">
           <table className="data-table">
             <thead>
               <tr>
                 <th>Thời gian hoàn tất</th>
+                <th>Loại</th>
                 <th>Tổng Người nhận</th>
                 <th>Đã gửi</th>
                 <th>Gửi một phần</th>
                 <th>Lỗi</th>
+                <th>Cần kết bạn</th>
+                <th>Đã là bạn bè</th>
                 <th>Bỏ qua (lỗi/trùng)</th>
                 <th />
               </tr>
@@ -40,10 +43,13 @@ export function HistoryView({ history, loadingId, onSelect }: Props) {
                 return (
                   <tr key={item.id}>
                     <td>{formatDateTime(item.finishedAt ?? item.createdAt)}</td>
+                    <td>{item.kind === 'friend_request' ? 'Kết bạn' : 'Gửi tin'}</td>
                     <td className="num">{item.totalRecipients}</td>
                     <td className="num">{item.counts.sent}</td>
                     <td className="num">{item.counts.partial}</td>
                     <td className="num">{item.counts.failed}</td>
+                    <td className="num">{item.counts.needs_friend}</td>
+                    <td className="num">{item.counts.already_friend}</td>
                     <td className="num">{skipped}</td>
                     <td>
                       <button

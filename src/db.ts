@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite';
 import type {
+  BatchKind,
   BatchSettings,
   BatchStatus,
   ImportInfo,
@@ -12,6 +13,8 @@ import { emptyRecipientCounts } from './counts';
 export interface BatchRow {
   id: string;
   status: BatchStatus;
+  kind: BatchKind;
+  sourceBatchId: string | null;
   template: string;
   templateErrors: string[];
   settings: BatchSettings;
@@ -108,6 +111,8 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS batches (
   id TEXT PRIMARY KEY,
   status TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'send',
+  source_batch_id TEXT,
   template TEXT NOT NULL DEFAULT '',
   template_errors_json TEXT NOT NULL DEFAULT '[]',
   settings_json TEXT NOT NULL,
@@ -160,6 +165,8 @@ CREATE INDEX IF NOT EXISTS idx_attachments_batch ON attachments(batch_id, create
 interface BatchDbRow {
   id: string;
   status: string;
+  kind: string;
+  source_batch_id: string | null;
   template: string;
   template_errors_json: string;
   settings_json: string;
@@ -222,6 +229,8 @@ function mapBatch(row: BatchDbRow): BatchRow {
   return {
     id: row.id,
     status: row.status as BatchStatus,
+    kind: row.kind === 'friend_request' ? 'friend_request' : 'send',
+    sourceBatchId: row.source_batch_id ?? null,
     template: row.template,
     templateErrors: parseJson<string[]>(row.template_errors_json, []),
     settings: {
@@ -289,22 +298,54 @@ export class Store {
     this.db = new Database(filePath);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  private migrate(): void {
+    const columns = this.db
+      .query<{ name: string }, []>("PRAGMA table_info('batches')")
+      .all()
+      .map((row) => row.name);
+    if (!columns.includes('kind')) {
+      this.db.exec("ALTER TABLE batches ADD COLUMN kind TEXT NOT NULL DEFAULT 'send'");
+    }
+    if (!columns.includes('source_batch_id')) {
+      this.db.exec('ALTER TABLE batches ADD COLUMN source_batch_id TEXT');
+    }
+    this.db.exec(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_batches_source_friend ON batches(source_batch_id) WHERE source_batch_id IS NOT NULL',
+    );
   }
 
   close(): void {
     this.db.close();
   }
 
-  createBatch(id: string, now: number, settings: BatchSettings = DEFAULT_BATCH_SETTINGS): BatchRow {
+  createBatch(
+    id: string,
+    now: number,
+    settings: BatchSettings = DEFAULT_BATCH_SETTINGS,
+    kind: BatchKind = 'send',
+    sourceBatchId: string | null = null,
+  ): BatchRow {
     this.db
       .query(
-        `INSERT INTO batches (id, status, template, template_errors_json, settings_json, columns_json, created_at, updated_at)
-         VALUES (?, 'draft', '', '[]', ?, '[]', ?, ?)`,
+        `INSERT INTO batches (id, status, kind, template, template_errors_json, settings_json, columns_json, source_batch_id, created_at, updated_at)
+         VALUES (?, 'draft', ?, '', '[]', ?, '[]', ?, ?, ?)`,
       )
-      .run(id, JSON.stringify(settings), now, now);
+      .run(id, kind, JSON.stringify(settings), sourceBatchId, now, now);
     const row = this.getBatch(id);
     if (!row) throw new Error('Không tạo được Đợt gửi');
     return row;
+  }
+
+  getFriendBatch(sourceBatchId: string): BatchRow | null {
+    const row = this.db
+      .query<BatchDbRow, [string]>(
+        'SELECT * FROM batches WHERE source_batch_id = ? ORDER BY created_at ASC LIMIT 1',
+      )
+      .get(sourceBatchId);
+    return row ? mapBatch(row) : null;
   }
 
   getBatch(id: string): BatchRow | null {

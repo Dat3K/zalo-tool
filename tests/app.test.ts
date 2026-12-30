@@ -278,6 +278,106 @@ describe('mock API end-to-end', () => {
     expect(completed.recipients.every((recipient) => recipient.textSent && recipient.attachmentsSent)).toBe(true);
   });
 
+  test('sends to strangers directly, moves blocked strangers to a friend-request batch, and sends invitations', async () => {
+    const server = await startTestApp();
+    const csv = [
+      'zalo_uid,sdt,ten',
+      ',0911000001,Người Lạ Mở',
+      ',0900000001,Người Bạn',
+      ',0911000002,Người Lạ Chặn',
+      ',0911000004,Người Lạ Lỗi Một Lần',
+    ].join('\n');
+    const batch = await createBatchWithCsv(server.baseUrl, csv, 'Chào {{ten}}');
+    expect(batch.recipients.map((recipient) => recipient.resolvedUid)).toEqual([
+      'mock-stranger-open',
+      'mock-friend-1',
+      'mock-stranger-blocked',
+      'mock-stranger-blocked-once',
+    ]);
+
+    const started = await postJson<BatchDetail>(server.baseUrl, `/api/batches/${batch.id}/start`, { confirmed: true });
+    expect(started.status).toBe(200);
+    const completed = await pollBatch(server.baseUrl, batch.id, (value) => value.status === 'completed');
+    expect(completed.counts.sent).toBe(2);
+    expect(completed.counts.needs_friend).toBe(2);
+    expect(completed.friendBatchId).not.toBeNull();
+    const friendBatchId = completed.friendBatchId ?? '';
+    const blocked = completed.recipients.find((recipient) => recipient.resolvedUid === 'mock-stranger-blocked');
+    expect(blocked?.status).toBe('needs_friend');
+
+    const stateAfterSource = await getJson<AppStateResponse>(server.baseUrl, '/api/state');
+    expect(stateAfterSource.data.activeBatch?.id).toBe(friendBatchId);
+    expect(stateAfterSource.data.activeBatch?.kind).toBe('friend_request');
+
+    const friendDraft = await getJson<BatchDetail>(server.baseUrl, `/api/batches/${friendBatchId}`);
+    expect(friendDraft.data.kind).toBe('friend_request');
+    expect(friendDraft.data.sourceBatchId).toBe(batch.id);
+    expect(friendDraft.data.status).toBe('draft');
+    expect(friendDraft.data.recipients).toHaveLength(2);
+    expect(friendDraft.data.recipients[0]).toMatchObject({
+      resolvedUid: 'mock-stranger-blocked',
+      status: 'pending',
+    });
+    expect(friendDraft.data.recipients[1]).toMatchObject({
+      resolvedUid: 'mock-stranger-blocked-once',
+      status: 'pending',
+    });
+
+    const greeting = await putJson<BatchDetail>(server.baseUrl, `/api/batches/${friendBatchId}/template`, {
+      template: 'Chào {{ten}}, kết bạn nhé',
+    });
+    expect(greeting.status).toBe(200);
+    expect(greeting.data.templateErrors).toEqual([]);
+    expect(greeting.data.recipients[0]?.renderedText).toBe('Chào Người Lạ Chặn, kết bạn nhé');
+
+    const settings = await putJson<BatchDetail>(server.baseUrl, `/api/batches/${friendBatchId}/settings`, {
+      delayMinSec: 0,
+      delayMaxSec: 0,
+      pauseEvery: 10,
+      pauseMinSec: 0,
+    });
+    expect(settings.status).toBe(200);
+    const friendStarted = await postJson<BatchDetail>(server.baseUrl, `/api/batches/${friendBatchId}/start`, {
+      confirmed: true,
+    });
+    expect(friendStarted.status).toBe(200);
+    const friendDone = await pollBatch(server.baseUrl, friendBatchId, (value) => value.status === 'completed');
+    expect(friendDone.counts.sent).toBe(1);
+    expect(friendDone.counts.failed).toBe(1);
+    expect(friendDone.recipients[0]?.status).toBe('sent');
+    const failedRecipient = friendDone.recipients.find((recipient) => recipient.status === 'failed');
+    expect(failedRecipient?.resolvedUid).toBe('mock-stranger-blocked-once');
+    if (!failedRecipient) throw new Error('missing failed friend-request recipient');
+
+    const retried = await postJson<BatchDetail>(
+      server.baseUrl,
+      `/api/batches/${friendBatchId}/recipients/${failedRecipient.id}/friend-request`,
+      {},
+    );
+    expect(retried.status).toBe(200);
+    expect(retried.data.counts.sent).toBe(2);
+    expect(retried.data.counts.failed).toBe(0);
+    expect(retried.data.recipients.find((recipient) => recipient.id === failedRecipient.id)?.status).toBe('sent');
+
+    const sourceDetail = await getJson<BatchDetail>(server.baseUrl, `/api/batches/${batch.id}`);
+    expect(sourceDetail.data.friendBatchId).toBe(friendBatchId);
+
+    const finalState = await getJson<AppStateResponse>(server.baseUrl, '/api/state');
+    expect(finalState.data.activeBatch).toBeNull();
+    expect(finalState.data.history.map((item) => item.id)).toEqual(expect.arrayContaining([batch.id, friendBatchId]));
+    expect(finalState.data.history.find((item) => item.id === friendBatchId)?.kind).toBe('friend_request');
+
+    const sentRecipientId = friendDone.recipients[0]?.id;
+    if (sentRecipientId === undefined) throw new Error('missing friend-request recipient');
+    const manualRetry = await postJson<{ error: string }>(
+      server.baseUrl,
+      `/api/batches/${friendBatchId}/recipients/${sentRecipientId}/friend-request`,
+      {},
+    );
+    expect(manualRetry.status).toBe(409);
+    expect(manualRetry.data.error).toContain('không thể gửi lời mời');
+  });
+
   test('logout and mock QR re-login update session state', async () => {
     const server = await startTestApp();
     const logout = await postJson<{ session: SessionState }>(server.baseUrl, '/api/auth/logout', {});

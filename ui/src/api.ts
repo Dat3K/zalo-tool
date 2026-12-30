@@ -113,6 +113,13 @@ export function resumeBatch(batchId: string): Promise<BatchDetail> {
   return requestJson<BatchDetail>(`/api/batches/${encodeURIComponent(batchId)}/resume`, { method: 'POST' });
 }
 
+export function sendFriendRequest(batchId: string, recipientId: number): Promise<BatchDetail> {
+  return requestJson<BatchDetail>(
+    `/api/batches/${encodeURIComponent(batchId)}/recipients/${recipientId}/friend-request`,
+    { method: 'POST' },
+  );
+}
+
 export async function shutdownApp(): Promise<void> {
   await requestJson<{ ok: boolean }>('/api/shutdown', { method: 'POST' });
 }

@@ -919,6 +919,18 @@ code {
   border-color: #fde68a;
 }
 
+.badge-needs_friend {
+  background: #fff7ed;
+  color: #c2410c;
+  border-color: #fed7aa;
+}
+
+.badge-already_friend {
+  background: #ecfeff;
+  color: #0e7490;
+  border-color: #a5f3fc;
+}
+
 /* Template & attachments */
 
 .form-block {
@@ -1354,7 +1366,7 @@ code {
 
 .counts-grid {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
   gap: 8px;
 }
 
@@ -1396,6 +1408,14 @@ code {
 
 .count-sending .count-value {
   color: var(--primary);
+}
+
+.count-needs_friend .count-value {
+  color: var(--warning);
+}
+
+.count-already_friend .count-value {
+  color: #0e7490;
 }
 
 /* Responsive */

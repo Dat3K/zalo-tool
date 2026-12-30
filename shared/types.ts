@@ -38,9 +38,15 @@ export type RecipientStatus =
   | 'sent'
   | 'partial'
   | 'failed'
-  | 'held';
+  | 'held'
+  | 'needs_friend'
+  | 'already_friend';
 
 export type BatchStatus = 'draft' | 'running' | 'paused' | 'rate_limited' | 'completed';
+
+export type BatchKind = 'send' | 'friend_request';
+
+export const FRIEND_REQUEST_GREETING_MAX_LENGTH = 150;
 
 export interface AccountInfo {
   uid: string;
@@ -128,6 +134,9 @@ export type RecipientCounts = Record<RecipientStatus, number>;
 export interface BatchSummary {
   id: string;
   status: BatchStatus;
+  kind: BatchKind;
+  sourceBatchId: string | null;
+  friendBatchId: string | null;
   template: string;
   templateErrors: string[];
   settings: BatchSettings;
@@ -168,6 +177,7 @@ export interface HistoryItem {
   createdAt: number;
   finishedAt: number | null;
   status: BatchStatus;
+  kind: BatchKind;
   counts: RecipientCounts;
   totalRecipients: number;
 }

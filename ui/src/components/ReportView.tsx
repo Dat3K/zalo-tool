@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { BatchDetail, RecipientStatus } from '../../../shared/types';
-import { errorText, pauseBatch, resumeBatch } from '../api';
+import { errorText, pauseBatch, resumeBatch, sendFriendRequest } from '../api';
 import { formatCountdown, formatDateTime } from '../format';
 import { Notice, StatusBadge } from './bits';
 
@@ -10,9 +10,18 @@ interface Props {
   onDetailChange?: (detail: BatchDetail) => void;
   onNewBatch?: () => void;
   onBackToHistory?: () => void;
+  onOpenBatch?: (batchId: string) => void;
 }
 
-type FilterKey = 'all' | 'sent' | 'partial' | 'failed' | 'waiting' | 'skipped';
+type FilterKey =
+  | 'all'
+  | 'sent'
+  | 'partial'
+  | 'failed'
+  | 'waiting'
+  | 'skipped'
+  | 'needs_friend'
+  | 'already_friend';
 
 function matchesFilter(status: RecipientStatus, filter: FilterKey): boolean {
   if (filter === 'all') return true;
@@ -20,18 +29,20 @@ function matchesFilter(status: RecipientStatus, filter: FilterKey): boolean {
   if (filter === 'partial') return status === 'partial';
   if (filter === 'failed') return status === 'failed';
   if (filter === 'waiting') return status === 'pending' || status === 'sending' || status === 'held';
+  if (filter === 'needs_friend') return status === 'needs_friend';
+  if (filter === 'already_friend') return status === 'already_friend';
   return status === 'invalid' || status === 'duplicate';
 }
 
-function statusTitle(status: BatchDetail['status']): string {
-  if (status === 'running') return 'Đang gửi';
+function statusTitle(status: BatchDetail['status'], kind: BatchDetail['kind']): string {
+  if (status === 'running') return kind === 'friend_request' ? 'Đang gửi lời mời' : 'Đang gửi';
   if (status === 'paused') return 'Tạm dừng';
   if (status === 'rate_limited') return 'Tạm dừng do giới hạn Zalo';
-  if (status === 'completed') return 'Hoàn tất';
-  return 'Đợt gửi';
+  if (status === 'completed') return kind === 'friend_request' ? 'Đợt kết bạn hoàn tất' : 'Hoàn tất';
+  return kind === 'friend_request' ? 'Đợt kết bạn' : 'Đợt gửi';
 }
 
-export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatch, onBackToHistory }: Props) {
+export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatch, onBackToHistory, onOpenBatch }: Props) {
   const [filter, setFilter] = useState<FilterKey>('all');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -48,19 +59,23 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
     return () => clearInterval(timer);
   }, [detail.status]);
 
-  async function runAction(action: () => Promise<BatchDetail>) {
+  async function runAction(
+    action: () => Promise<BatchDetail>,
+    fallback = 'Không thực hiện được thao tác',
+  ) {
     setBusy(true);
     setActionError(null);
     try {
       const updated = await action();
       onDetailChange?.(updated);
     } catch (err) {
-      setActionError(errorText(err, 'Không thực hiện được thao tác'));
+      setActionError(errorText(err, fallback));
     } finally {
       setBusy(false);
     }
   }
 
+  const isFriendRequest = detail.kind === 'friend_request';
   const counts = detail.counts;
   const totalToProcess = detail.sendableCount;
   const processed = detail.processedCount;
@@ -69,6 +84,10 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
     detail.status === 'rate_limited' && detail.cooldownUntil
       ? Math.max(0, Math.ceil((detail.cooldownUntil - Date.now()) / 1000))
       : 0;
+  const manualSendLocked =
+    detail.status === 'running' || (detail.status === 'rate_limited' && cooldownRemaining > 0);
+  const linkedBatchId = isFriendRequest ? detail.sourceBatchId : detail.friendBatchId;
+  const linkedBatchLabel = isFriendRequest ? 'Xem đợt gửi gốc' : 'Mở Đợt kết bạn';
 
   const runtime = detail.runtime;
   let runtimeLine = '';
@@ -77,7 +96,13 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
       const current = runtime.currentRecipientId
         ? detail.recipients.find((recipient) => recipient.id === runtime.currentRecipientId)
         : null;
-      runtimeLine = current?.displayName ? `Đang gửi cho ${current.displayName}...` : 'Đang gửi tin...';
+      if (isFriendRequest) {
+        runtimeLine = current?.displayName
+          ? `Đang gửi lời mời cho ${current.displayName}...`
+          : 'Đang gửi lời mời...';
+      } else {
+        runtimeLine = current?.displayName ? `Đang gửi cho ${current.displayName}...` : 'Đang gửi tin...';
+      }
     } else if (runtime?.nextActionAt) {
       const remaining = Math.max(0, Math.ceil((runtime.nextActionAt - Date.now()) / 1000));
       runtimeLine =
@@ -91,36 +116,53 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
 
   const filterItems: { key: FilterKey; label: string; count: number }[] = [
     { key: 'all', label: 'Tất cả', count: detail.recipients.length },
-    { key: 'sent', label: 'Đã gửi', count: counts.sent },
-    { key: 'partial', label: 'Gửi một phần', count: counts.partial },
-    { key: 'failed', label: 'Lỗi', count: counts.failed },
-    {
-      key: 'waiting',
-      label: 'Chờ / Chờ thử lại',
-      count: counts.pending + counts.sending + counts.held,
-    },
-    { key: 'skipped', label: 'Bỏ qua', count: counts.invalid + counts.duplicate },
+    { key: 'sent', label: isFriendRequest ? 'Đã gửi lời mời' : 'Đã gửi', count: counts.sent },
   ];
+  if (!isFriendRequest) {
+    filterItems.push({ key: 'partial', label: 'Gửi một phần', count: counts.partial });
+  }
+  filterItems.push({ key: 'failed', label: 'Lỗi', count: counts.failed });
+  if (isFriendRequest) {
+    filterItems.push({ key: 'already_friend', label: 'Đã là bạn bè', count: counts.already_friend });
+  } else {
+    filterItems.push({ key: 'needs_friend', label: 'Cần kết bạn', count: counts.needs_friend });
+  }
+  filterItems.push(
+    { key: 'waiting', label: 'Chờ / Chờ thử lại', count: counts.pending + counts.sending + counts.held },
+    { key: 'skipped', label: 'Bỏ qua', count: counts.invalid + counts.duplicate },
+  );
 
   const filtered = detail.recipients.filter((recipient) => matchesFilter(recipient.status, filter));
 
-  const countChips: { status: RecipientStatus; label: string }[] = [
-    { status: 'sent', label: 'Đã gửi' },
-    { status: 'partial', label: 'Gửi một phần' },
-    { status: 'failed', label: 'Lỗi' },
-    { status: 'pending', label: 'Chờ gửi' },
-    { status: 'held', label: 'Chờ thử lại' },
-    { status: 'sending', label: 'Đang gửi' },
-    { status: 'invalid', label: 'Không hợp lệ' },
-    { status: 'duplicate', label: 'Trùng' },
-  ];
+  const countChips: { status: RecipientStatus; label: string }[] = isFriendRequest
+    ? [
+      { status: 'sent', label: 'Đã gửi lời mời' },
+      { status: 'failed', label: 'Lỗi' },
+      { status: 'pending', label: 'Chờ gửi' },
+      { status: 'held', label: 'Chờ thử lại' },
+      { status: 'sending', label: 'Đang gửi' },
+      { status: 'already_friend', label: 'Đã là bạn bè' },
+      { status: 'invalid', label: 'Không hợp lệ' },
+      { status: 'duplicate', label: 'Trùng' },
+    ]
+    : [
+      { status: 'sent', label: 'Đã gửi' },
+      { status: 'partial', label: 'Gửi một phần' },
+      { status: 'failed', label: 'Lỗi' },
+      { status: 'pending', label: 'Chờ gửi' },
+      { status: 'held', label: 'Chờ thử lại' },
+      { status: 'sending', label: 'Đang gửi' },
+      { status: 'needs_friend', label: 'Cần kết bạn' },
+      { status: 'invalid', label: 'Không hợp lệ' },
+      { status: 'duplicate', label: 'Trùng' },
+    ];
 
   return (
     <section className="card step-card report-card">
       <div className="report-head">
         <div>
           <div className="report-title-row">
-            <h2>{statusTitle(detail.status)}</h2>
+            <h2>{statusTitle(detail.status, detail.kind)}</h2>
             {detail.status === 'running' && <span className="live-dot" aria-hidden="true" />}
             {detail.status === 'rate_limited' && <span className="badge badge-rate-limited">Giới hạn Zalo</span>}
           </div>
@@ -132,6 +174,11 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
         </div>
         {!readOnly && (
           <div className="report-actions">
+            {linkedBatchId && onOpenBatch && (
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => onOpenBatch(linkedBatchId)}>
+                {linkedBatchLabel}
+              </button>
+            )}
             {detail.status === 'running' && (
               <button
                 type="button"
@@ -169,11 +216,18 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
             )}
           </div>
         )}
-        {readOnly && onBackToHistory && (
+        {readOnly && (onBackToHistory || (linkedBatchId && onOpenBatch)) && (
           <div className="report-actions">
-            <button type="button" className="btn btn-secondary" onClick={onBackToHistory}>
-              Quay lại lịch sử
-            </button>
+            {linkedBatchId && onOpenBatch && (
+              <button type="button" className="btn btn-secondary" onClick={() => onOpenBatch(linkedBatchId)}>
+                {linkedBatchLabel}
+              </button>
+            )}
+            {onBackToHistory && (
+              <button type="button" className="btn btn-secondary" onClick={onBackToHistory}>
+                Quay lại lịch sử
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -193,7 +247,9 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
         </Notice>
       )}
       {detail.status === 'paused' && detail.pauseReason === 'user' && (
-        <Notice kind="info">Đợt gửi đang tạm dừng. Bấm Tiếp tục để gửi các Người nhận còn lại.</Notice>
+        <Notice kind="info">
+          {isFriendRequest ? 'Đợt kết bạn' : 'Đợt gửi'} đang tạm dừng. Bấm Tiếp tục để gửi các Người nhận còn lại.
+        </Notice>
       )}
 
       {runtimeLine && (
@@ -250,12 +306,13 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
               <th>SĐT</th>
               <th>Trạng thái</th>
               <th>Ghi chú</th>
+              {isFriendRequest && <th>Thao tác</th>}
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={6} className="empty-cell">
+                <td colSpan={isFriendRequest ? 7 : 6} className="empty-cell">
                   Không có Người nhận nào trong nhóm này.
                 </td>
               </tr>
@@ -267,12 +324,39 @@ export function ReportView({ detail, readOnly = false, onDetailChange, onNewBatc
                   <td className="mono">{recipient.resolvedUid || recipient.zaloUid || '—'}</td>
                   <td className="mono">{recipient.sdt || '—'}</td>
                   <td>
-                    <StatusBadge status={recipient.status} />
+                    <StatusBadge status={recipient.status} kind={detail.kind} />
                   </td>
                   <td className="note-cell">
                     {recipient.error ??
                       (recipient.duplicateOf !== null ? `Trùng với dòng ${recipient.duplicateOf}` : '—')}
+                    {recipient.status === 'needs_friend' && detail.friendBatchId
+                      ? ' · Đã chuyển sang Đợt kết bạn'
+                      : ''}
                   </td>
+                  {isFriendRequest && (
+                    <td>
+                      {!readOnly &&
+                        (recipient.status === 'pending' ||
+                          recipient.status === 'failed' ||
+                          recipient.status === 'held') ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-small"
+                          disabled={busy || manualSendLocked}
+                          onClick={() =>
+                            void runAction(
+                              () => sendFriendRequest(detail.id, recipient.id),
+                              'Không gửi được lời mời kết bạn',
+                            )
+                          }
+                        >
+                          Kết bạn
+                        </button>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))
             )}

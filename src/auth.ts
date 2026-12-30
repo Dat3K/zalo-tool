@@ -5,6 +5,7 @@ import type { API as ZaloApi, Credentials, LoginQRCallbackEvent } from 'zca-js';
 import type { AccountInfo, QrState, SessionLimits, SessionState } from '../shared/types';
 import { formatSendError } from './errors';
 import type { FriendRecord, FriendSyncResult } from './friends';
+import { normalizePhone } from './phone';
 import { MockZaloGateway, RealZaloGateway, createZaloClient } from './gateway';
 import type { AccountGateway } from './gateway';
 
@@ -48,6 +49,7 @@ export class AuthManager {
   private qrAbort: (() => void) | null = null;
   private qrFlow = 0;
   private friendsCache: { friends: FriendRecord[]; syncedAt: number } | null = null;
+  private phoneCache = new Map<string, FriendRecord | null>();
 
   constructor(options: AuthManagerOptions) {
     this.mock = options.mock;
@@ -55,6 +57,7 @@ export class AuthManager {
   }
 
   async init(): Promise<void> {
+    this.phoneCache.clear();
     if (this.mock) {
       this.mockGateway = new MockZaloGateway();
       this.gateway = this.mockGateway;
@@ -129,7 +132,17 @@ export class AuthManager {
     return { friends, syncedAt };
   }
 
+  async findUserByPhone(phone: string): Promise<FriendRecord | null> {
+    if (!this.gateway) throw new Error('Chưa đăng nhập Zalo');
+    const key = normalizePhone(phone) || phone.trim();
+    if (this.phoneCache.has(key)) return this.phoneCache.get(key) ?? null;
+    const user = await this.gateway.findUser(key);
+    this.phoneCache.set(key, user);
+    return user;
+  }
+
   async startQrLogin(): Promise<SessionState> {
+    this.phoneCache.clear();
     if (this.mock) {
       this.mockGateway = this.mockGateway ?? new MockZaloGateway();
       this.gateway = this.mockGateway;
@@ -211,6 +224,7 @@ export class AuthManager {
   }
 
   private async finishLogin(api: ZaloApi): Promise<void> {
+    this.phoneCache.clear();
     this.gateway = new RealZaloGateway(api);
     try {
       this.account = await this.gateway.fetchAccountInfo();
@@ -265,6 +279,7 @@ export class AuthManager {
     this.gateway = null;
     this.account = null;
     this.friendsCache = null;
+    this.phoneCache.clear();
     this.qrImageBase64 = null;
     this.initError = null;
     this.qr = { status: 'idle', version: this.qr.version + 1, hasImage: false, scannedBy: null, error: null };

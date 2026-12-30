@@ -34,6 +34,10 @@ export interface FriendSyncResult {
   syncedAt: number;
 }
 
+export interface RecipientLookupOptions {
+  findUser?: (phone: string) => Promise<FriendRecord | null>;
+}
+
 export function findIdentityColumns(headers: string[]): IdentityColumns {
   let uidColumn: string | null = null;
   let phoneColumn: string | null = null;
@@ -45,11 +49,17 @@ export function findIdentityColumns(headers: string[]): IdentityColumns {
   return { uidColumn, phoneColumn };
 }
 
-export function resolveRecipients(
+/**
+ * Resolves file rows against the sender's friend list first, then falls back to the
+ * row's zalo_uid or a phone lookup for strangers (UIDs are per-viewing-account, so a
+ * file UID is used as-is and Zalo rejects mismatched ones with code 114).
+ */
+export async function resolveRecipients(
   rows: RecipientSourceRow[],
   headers: string[],
   friends: FriendRecord[],
-): ResolvedRecipient[] {
+  options: RecipientLookupOptions = {},
+): Promise<ResolvedRecipient[]> {
   const { uidColumn, phoneColumn } = findIdentityColumns(headers);
   const byUid = new Map<string, FriendRecord>();
   const byPhone = new Map<string, FriendRecord>();
@@ -62,54 +72,73 @@ export function resolveRecipients(
     if (phone && !byPhone.has(phone)) byPhone.set(phone, friend);
   }
 
-  const firstRowByUid = new Map<string, number>();
+  const lookupCache = new Map<string, FriendRecord | null>();
+  const lookupPhone = async (phone: string): Promise<FriendRecord | null> => {
+    if (!options.findUser) return null;
+    if (!lookupCache.has(phone)) {
+      lookupCache.set(phone, await options.findUser(phone));
+    }
+    return lookupCache.get(phone) ?? null;
+  };
 
-  return rows.map((row) => {
+  const firstRowByUid = new Map<string, number>();
+  const resolved: ResolvedRecipient[] = [];
+
+  for (const row of rows) {
     const zaloUid = (uidColumn ? (row.values[uidColumn] ?? '') : '').trim();
     const rawSdt = (phoneColumn ? (row.values[phoneColumn] ?? '') : '').trim();
     const sdt = restoreStrippedLeadingZero(rawSdt);
     const normalizedPhone = normalizePhone(sdt);
     const rawData = phoneColumn && sdt !== rawSdt ? { ...row.values, [phoneColumn]: sdt } : row.values;
 
-    let friend: FriendRecord | undefined;
-    if (zaloUid) friend = byUid.get(zaloUid);
-    if (!friend && normalizedPhone) friend = byPhone.get(normalizedPhone);
+    let resolvedUid: string | null = null;
+    let displayName: string | null = null;
+    let identityError: string | null = null;
 
-    if (!friend) {
-      let identityError: string;
-      if (!uidColumn && !phoneColumn) identityError = 'File thiếu cột zalo_uid hoặc sdt';
-      else if (!zaloUid && !sdt) identityError = 'Thiếu zalo_uid/sdt';
-      else if (zaloUid && sdt) identityError = `Không tìm thấy bạn bè khớp zalo_uid "${zaloUid}" hoặc sđt "${sdt}"`;
-      else if (zaloUid) identityError = `Không tìm thấy bạn bè với zalo_uid "${zaloUid}"`;
-      else identityError = `Không tìm thấy bạn bè với sđt "${sdt}"`;
-      return {
-        rowIndex: row.rowIndex,
-        zaloUid,
-        sdt,
-        resolvedUid: null,
-        displayName: null,
-        identityError,
-        duplicateOf: null,
-        rawData,
-      };
+    if (!uidColumn && !phoneColumn) {
+      identityError = 'File thiếu cột zalo_uid hoặc sdt';
+    } else if (!zaloUid && !sdt) {
+      identityError = 'Thiếu zalo_uid/sdt';
+    } else {
+      let friend: FriendRecord | undefined;
+      if (zaloUid) friend = byUid.get(zaloUid);
+      if (!friend && normalizedPhone) friend = byPhone.get(normalizedPhone);
+
+      if (friend) {
+        resolvedUid = friend.userId.trim();
+        displayName = (friend.displayName || friend.zaloName || resolvedUid).trim();
+      } else if (zaloUid) {
+        resolvedUid = zaloUid;
+        displayName = zaloUid;
+      } else if (normalizedPhone) {
+        const found = await lookupPhone(normalizedPhone);
+        if (found?.userId?.trim()) {
+          resolvedUid = found.userId.trim();
+          displayName = (found.displayName || found.zaloName || resolvedUid).trim();
+        } else {
+          identityError = `Không tìm thấy người dùng Zalo với sđt "${sdt}"`;
+        }
+      }
     }
 
-    const resolvedUid = friend.userId.trim();
-    const displayName = (friend.displayName || friend.zaloName || resolvedUid).trim();
-    const firstRow = firstRowByUid.get(resolvedUid);
     let duplicateOf: number | null = null;
-    if (firstRow !== undefined) duplicateOf = firstRow;
-    else firstRowByUid.set(resolvedUid, row.rowIndex);
+    if (resolvedUid && identityError === null) {
+      const firstRow = firstRowByUid.get(resolvedUid);
+      if (firstRow !== undefined) duplicateOf = firstRow;
+      else firstRowByUid.set(resolvedUid, row.rowIndex);
+    }
 
-    return {
+    resolved.push({
       rowIndex: row.rowIndex,
       zaloUid,
       sdt,
       resolvedUid,
       displayName,
-      identityError: null,
+      identityError,
       duplicateOf,
       rawData,
-    };
-  });
+    });
+  }
+
+  return resolved;
 }

@@ -86,8 +86,9 @@ export function ImportStep({ detail, onDetailChange, onNext }: Props) {
           <h2>Bước 1 · Danh sách Người nhận</h2>
           <p className="muted">
             Nhập file CSV hoặc Excel (.xlsx). Mỗi dòng là một Người nhận; cần cột <code>zalo_uid</code> hoặc{' '}
-            <code>sdt</code> để đối chiếu với danh sách bạn bè của tài khoản Zalo. Nếu nhập Excel, nên định dạng cột SĐT
-            là Text để giữ số 0 đầu (công cụ tự khôi phục số 0 bị Excel cắt).
+            <code>sdt</code>. Công cụ đối chiếu danh sách bạn bè trước; nếu không khớp bạn bè, dùng <code>zalo_uid</code>{' '}
+            hoặc tra số điện thoại bằng <code>findUser</code> để gửi tới Người lạ (tốn quota tra cứu SĐT của Zalo). Nếu
+            nhập Excel, nên định dạng cột SĐT là Text để giữ số 0 đầu (công cụ tự khôi phục số 0 bị Excel cắt).
           </p>
         </div>
       </div>
@@ -119,7 +120,7 @@ export function ImportStep({ detail, onDetailChange, onNext }: Props) {
           }}
         />
         {busy ? (
-          <p className="drop-title">Đang đọc file và đối chiếu danh sách bạn bè…</p>
+          <p className="drop-title">Đang đọc file, đối chiếu bạn bè và tra cứu Người lạ…</p>
         ) : hasRecipients ? (
           <>
             <p className="drop-title">Kéo thả hoặc bấm để thay file danh sách khác</p>
@@ -162,7 +163,7 @@ export function ImportStep({ detail, onDetailChange, onNext }: Props) {
             </div>
             <div className="summary-cell success">
               <span className="summary-value">{validCount}</span>
-              <span className="summary-label">Hợp lệ</span>
+              <span className="summary-label">Hợp lệ (bạn bè + người lạ)</span>
             </div>
             <div className="summary-cell danger">
               <span className="summary-value">{invalidCount}</span>
@@ -230,8 +231,8 @@ export function ImportStep({ detail, onDetailChange, onNext }: Props) {
 
           {validCount === 0 && (
             <Notice kind="warning">
-              Chưa có Người nhận hợp lệ. Hãy kiểm tra lại cột <code>zalo_uid</code> / <code>sdt</code> và danh sách bạn bè
-              của tài khoản Zalo.
+              Chưa có Người nhận hợp lệ. Hãy kiểm tra lại cột <code>zalo_uid</code> / <code>sdt</code> (với Người lạ chỉ có
+              SĐT, Zalo có thể không tìm thấy hoặc người đó tắt tìm kiếm bằng SĐT).
             </Notice>
           )}
 
@@ -239,7 +240,7 @@ export function ImportStep({ detail, onDetailChange, onNext }: Props) {
             <div className="footer-hint muted small">
               {invalidCount + duplicateCount > 0
                 ? `${invalidCount + duplicateCount} dòng lỗi/trùng sẽ không được gửi.`
-                : 'Tất cả các dòng đều hợp lệ.'}
+                : 'Tất cả các dòng đều hợp lệ (gồm cả Người lạ sẽ gửi trực tiếp).'}
             </div>
             <button type="button" className="btn btn-primary" disabled={validCount === 0 || busy} onClick={onNext}>
               Tiếp tục: Soạn Mẫu tin

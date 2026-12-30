@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { FRIEND_REQUEST_GREETING_MAX_LENGTH } from '../shared/types';
 import type {
   AttachmentValidation,
   BatchDetail,
@@ -20,7 +21,7 @@ import type { AuthManager } from './auth';
 import type { AttachmentRow, BatchRow, NewRecipient, RecipientRow } from './db';
 import { Store } from './db';
 import { DEFAULT_BATCH_SETTINGS, MAX_ATTACHMENT_BYTES } from './defaults';
-import { classifySendError, formatSendError } from './errors';
+import { classifySendError, errorCode, formatSendError } from './errors';
 import type { SendErrorKind } from './errors';
 import { findIdentityColumns, resolveRecipients } from './friends';
 import type { FriendSyncResult } from './friends';
@@ -29,7 +30,7 @@ import { parseImageDimensions } from './imageMetadata';
 import { parseSheetBuffer, SheetError } from './sheet';
 import { checkTemplate, renderParsedTemplate } from './template';
 
-export type BatchAuth = Pick<AuthManager, 'getGateway' | 'getSharefileLimits' | 'getFriends'>;
+export type BatchAuth = Pick<AuthManager, 'getGateway' | 'getSharefileLimits' | 'getFriends' | 'findUserByPhone'>;
 
 export interface BatchServiceOptions {
   store: Store;
@@ -147,6 +148,7 @@ export class BatchService {
         createdAt: batch.createdAt,
         finishedAt: batch.finishedAt,
         status: batch.status,
+        kind: batch.kind,
         counts,
         totalRecipients: Object.values(counts).reduce((sum, value) => sum + value, 0),
       };
@@ -220,6 +222,7 @@ export class BatchService {
 
   async importFile(batchId: string, fileName: string, buffer: Uint8Array): Promise<BatchDetail> {
     const batch = this.requireBatch(batchId);
+    if (batch.kind !== 'send') throw new AppError(409, 'Đợt kết bạn không nhận file danh sách.');
     if (batch.status !== 'draft') throw new AppError(409, 'Đợt gửi đã bắt đầu, không thể thay đổi danh sách.');
     if (!this.auth.getGateway()) throw new AppError(401, 'Chưa đăng nhập Zalo. Hãy đăng nhập bằng mã QR trước.');
 
@@ -241,7 +244,15 @@ export class BatchService {
       throw new AppError(502, `Không tải được danh sách bạn bè Zalo: ${formatSendError(err)}`);
     }
 
-    const resolved = resolveRecipients(sheet.rows, sheet.headers, friendsResult.friends);
+    const resolved = await resolveRecipients(sheet.rows, sheet.headers, friendsResult.friends, {
+      findUser: async (phone) => {
+        try {
+          return await this.auth.findUserByPhone(phone);
+        } catch (err) {
+          throw new AppError(502, `Không tra cứu được số điện thoại "${phone}": ${formatSendError(err)}`);
+        }
+      },
+    });
     const newRecipients: NewRecipient[] = resolved.map((row) => {
       const status: RecipientStatus = row.identityError ? 'invalid' : row.duplicateOf !== null ? 'duplicate' : 'pending';
       return {
@@ -273,7 +284,14 @@ export class BatchService {
 
   setTemplate(batchId: string, template: string): BatchDetail {
     const batch = this.requireBatch(batchId);
-    if (batch.status !== 'draft') throw new AppError(409, 'Đợt gửi đã bắt đầu, không thể sửa Mẫu tin.');
+    if (batch.status !== 'draft') {
+      throw new AppError(
+        409,
+        batch.kind === 'friend_request'
+          ? 'Đợt kết bạn đã bắt đầu, không thể sửa Lời chào kết bạn.'
+          : 'Đợt gửi đã bắt đầu, không thể sửa Mẫu tin.',
+      );
+    }
     this.store.updateBatch(batchId, { template }, this.now());
     this.recomputeTemplate(batchId);
     return this.getBatchDetail(batchId);
@@ -294,6 +312,7 @@ export class BatchService {
 
   addAttachments(batchId: string, files: { name: string; buffer: Uint8Array }[]): BatchDetail {
     const batch = this.requireBatch(batchId);
+    if (batch.kind === 'friend_request') throw new AppError(409, 'Đợt kết bạn không hỗ trợ tệp đính kèm.');
     if (batch.status !== 'draft') throw new AppError(409, 'Đợt gửi đã bắt đầu, không thể thay đổi tệp đính kèm.');
     if (files.length === 0) throw new AppError(400, 'Chưa chọn tệp nào.');
     if (!this.auth.getGateway()) throw new AppError(401, 'Chưa đăng nhập Zalo. Hãy đăng nhập bằng mã QR trước.');
@@ -397,6 +416,7 @@ export class BatchService {
 
   deleteAttachment(batchId: string, attachmentId: string): BatchDetail {
     const batch = this.requireBatch(batchId);
+    if (batch.kind === 'friend_request') throw new AppError(409, 'Đợt kết bạn không hỗ trợ tệp đính kèm.');
     if (batch.status !== 'draft') throw new AppError(409, 'Đợt gửi đã bắt đầu, không thể thay đổi tệp đính kèm.');
     const attachment = this.store.getAttachment(batchId, attachmentId);
     if (!attachment) throw new AppError(404, 'Không tìm thấy tệp đính kèm.');
@@ -414,8 +434,12 @@ export class BatchService {
     let batch = this.requireBatch(batchId);
     if (batch.status !== 'draft') throw new AppError(409, 'Đợt gửi không ở trạng thái nháp.');
     if (!this.auth.getGateway()) throw new AppError(401, 'Chưa đăng nhập Zalo. Hãy đăng nhập bằng mã QR trước.');
-    if (batch.template.trim() === '') throw new AppError(400, 'Chưa nhập Mẫu tin.');
-    if (batch.templateErrors.length > 0) throw new AppError(400, `Mẫu tin còn lỗi: ${batch.templateErrors[0]}`);
+    const isFriendRequest = batch.kind === 'friend_request';
+    const templateLabel = isFriendRequest ? 'Lời chào kết bạn' : 'Mẫu tin';
+    if (batch.template.trim() === '') throw new AppError(400, `Chưa nhập ${templateLabel}.`);
+    if (batch.templateErrors.length > 0) {
+      throw new AppError(400, `${templateLabel} còn lỗi: ${batch.templateErrors[0]}`);
+    }
 
     let recipients = this.store.listRecipients(batchId);
     if (
@@ -431,12 +455,16 @@ export class BatchService {
       batch = this.requireBatch(batchId);
       recipients = this.store.listRecipients(batchId);
     }
-    if (batch.templateErrors.length > 0) throw new AppError(400, `Mẫu tin còn lỗi: ${batch.templateErrors[0]}`);
+    if (batch.templateErrors.length > 0) {
+      throw new AppError(400, `${templateLabel} còn lỗi: ${batch.templateErrors[0]}`);
+    }
 
     const pending = recipients.filter(
       (recipient) => recipient.status === 'pending' && recipient.identityError === null && recipient.duplicateOf === null,
     );
-    if (pending.length === 0) throw new AppError(400, 'Không có Người nhận hợp lệ để gửi.');
+    if (pending.length === 0) {
+      throw new AppError(400, isFriendRequest ? 'Không có Người nhận hợp lệ để gửi lời mời.' : 'Không có Người nhận hợp lệ để gửi.');
+    }
 
     const attachments = this.store.listAttachments(batchId);
     const validation = this.validateAttachments(attachments, this.auth.getSharefileLimits());
@@ -513,11 +541,18 @@ export class BatchService {
     const batch = this.requireBatch(batchId);
     const now = this.now();
     const recipients = this.store.listRecipients(batchId);
+    const isFriendRequest = batch.kind === 'friend_request';
+    const keepStatus = (status: RecipientStatus): boolean =>
+      status === 'sent' ||
+      status === 'already_friend' ||
+      status === 'sending' ||
+      status === 'partial' ||
+      status === 'held';
 
     if (batch.template.trim() === '') {
       this.store.updateBatch(batchId, { templateErrors: [] }, now);
       for (const recipient of recipients) {
-        if (recipient.identityError || recipient.duplicateOf !== null) continue;
+        if (recipient.identityError || recipient.duplicateOf !== null || keepStatus(recipient.status)) continue;
         this.store.updateRecipient(
           recipient.id,
           { renderError: null, renderedText: null, status: 'pending' },
@@ -530,18 +565,31 @@ export class BatchService {
     const check = checkTemplate(batch.template, batch.columns);
     this.store.updateBatch(batchId, { templateErrors: check.errors }, now);
     for (const recipient of recipients) {
-      if (recipient.identityError || recipient.duplicateOf !== null) continue;
+      if (recipient.identityError || recipient.duplicateOf !== null || keepStatus(recipient.status)) continue;
       if (check.errors.length > 0) {
         this.store.updateRecipient(recipient.id, { renderError: null, renderedText: null, status: 'pending' }, now);
         continue;
       }
       const rendered = renderParsedTemplate(check.parsed, recipient.rawData, this.rng);
       if (rendered.ok) {
-        this.store.updateRecipient(
-          recipient.id,
-          { renderError: null, renderedText: rendered.text, status: 'pending' },
-          now,
-        );
+        const length = Array.from(rendered.text).length;
+        if (isFriendRequest && length > FRIEND_REQUEST_GREETING_MAX_LENGTH) {
+          this.store.updateRecipient(
+            recipient.id,
+            {
+              renderError: `Lời chào kết bạn vượt quá ${FRIEND_REQUEST_GREETING_MAX_LENGTH} ký tự (${length} ký tự)`,
+              renderedText: null,
+              status: 'invalid',
+            },
+            now,
+          );
+        } else {
+          this.store.updateRecipient(
+            recipient.id,
+            { renderError: null, renderedText: rendered.text, status: 'pending' },
+            now,
+          );
+        }
       } else {
         this.store.updateRecipient(
           recipient.id,
@@ -559,11 +607,15 @@ export class BatchService {
     attachmentValidation: AttachmentValidation,
   ): BatchSummary {
     const totalRecipients = Object.values(counts).reduce((sum, value) => sum + value, 0);
-    const sendableCount = totalRecipients - counts.invalid - counts.duplicate;
-    const processedCount = counts.sent + counts.partial + counts.failed;
+    const sendableCount = totalRecipients - counts.invalid - counts.duplicate - counts.needs_friend;
+    const processedCount = counts.sent + counts.partial + counts.failed + counts.already_friend;
+    const friendBatch = batch.kind === 'send' ? this.store.getFriendBatch(batch.id) : null;
     return {
       id: batch.id,
       status: batch.status,
+      kind: batch.kind,
+      sourceBatchId: batch.sourceBatchId,
+      friendBatchId: friendBatch?.id ?? null,
       template: batch.template,
       templateErrors: batch.templateErrors,
       settings: batch.settings,
@@ -656,7 +708,10 @@ export class BatchService {
         runtime.phase = 'sending';
         runtime.currentRecipientId = recipient.id;
         runtime.nextActionAt = null;
-        const outcome = await this.sendOne(recipient, attachments, gateway);
+        const outcome =
+          batch.kind === 'friend_request'
+            ? await this.sendFriendRequestOne(recipient, gateway)
+            : await this.sendOne(recipient, attachments, gateway);
         runtime.currentRecipientId = null;
 
         if (outcome.type === 'rate_limited') {
@@ -780,6 +835,15 @@ export class BatchService {
   ): SendOutcome {
     const message = formatSendError(error);
     const attachmentStage = stage === 'attachments';
+
+    if (kind === 'needs_friend' && !attachmentStage) {
+      this.store.updateRecipient(
+        recipientId,
+        { status: 'needs_friend', retryAttachment: false, error: message },
+        this.now(),
+      );
+      return { type: 'done' };
+    }
 
     if (kind === 'rate_limit') {
       if (attachmentStage) {
@@ -918,6 +982,144 @@ export class BatchService {
     return this.handleStageFailure(recipient.id, attachmentAttempt.kind, attachmentAttempt.error, 'attachments');
   }
 
+  private markFriendRequestSent(recipientId: number): void {
+    this.store.updateRecipient(
+      recipientId,
+      { status: 'sent', retryAttachment: false, error: null },
+      this.now(),
+    );
+  }
+
+  private markAlreadyFriend(recipientId: number): void {
+    this.store.updateRecipient(
+      recipientId,
+      { status: 'already_friend', retryAttachment: false, error: null },
+      this.now(),
+    );
+  }
+
+  private handleFriendRequestFailure(recipientId: number, kind: SendErrorKind, error: unknown): SendOutcome {
+    const message = formatSendError(error);
+    if (kind === 'rate_limit') {
+      this.store.updateRecipient(
+        recipientId,
+        { status: 'held', retryAttachment: false, error: `Zalo giới hạn tần suất: ${message}` },
+        this.now(),
+      );
+      return { type: 'rate_limited', message };
+    }
+    if (kind === 'auth') {
+      this.store.updateRecipient(
+        recipientId,
+        { status: 'held', retryAttachment: false, error: `Phiên Zalo không hợp lệ: ${message}` },
+        this.now(),
+      );
+      return { type: 'auth', message };
+    }
+    this.store.updateRecipient(
+      recipientId,
+      { status: 'failed', retryAttachment: false, error: message },
+      this.now(),
+    );
+    return { type: 'done' };
+  }
+
+  private async sendFriendRequestOne(recipient: RecipientRow, gateway: AccountGateway): Promise<SendOutcome> {
+    const uid = recipient.resolvedUid;
+    const message = recipient.renderedText ?? '';
+    this.store.updateRecipient(
+      recipient.id,
+      { status: 'sending', error: null, attempts: recipient.attempts + 1 },
+      this.now(),
+    );
+
+    if (!uid) {
+      this.store.updateRecipient(recipient.id, { status: 'failed', error: 'Thiếu UID Zalo của Người nhận.' }, this.now());
+      return { type: 'done' };
+    }
+    if (message.trim() === '') {
+      this.store.updateRecipient(recipient.id, { status: 'failed', error: 'Nội dung lời chào rỗng.' }, this.now());
+      return { type: 'done' };
+    }
+
+    try {
+      const synced = await this.auth.getFriends();
+      if (synced.friends.some((friend) => friend.userId.trim() === uid)) {
+        this.markAlreadyFriend(recipient.id);
+        return { type: 'done' };
+      }
+    } catch {
+      // Stale or unavailable friend cache: Zalo's 225 response still catches already-friends.
+    }
+
+    const attempt = await this.attemptStage(() => gateway.sendFriendRequest(uid, message));
+    if (attempt.ok) {
+      this.markFriendRequestSent(recipient.id);
+      return { type: 'done' };
+    }
+    const code = errorCode(attempt.error);
+    if (code === 225) {
+      this.markAlreadyFriend(recipient.id);
+      return { type: 'done' };
+    }
+    if (code === 222) {
+      this.markFriendRequestSent(recipient.id);
+      return { type: 'done' };
+    }
+    return this.handleFriendRequestFailure(recipient.id, attempt.kind, attempt.error);
+  }
+
+  async sendFriendRequestNow(batchId: string, recipientId: number): Promise<BatchDetail> {
+    const batch = this.requireBatch(batchId);
+    if (batch.kind !== 'friend_request') {
+      throw new AppError(400, 'Chỉ Đợt kết bạn mới gửi lời mời kết bạn.');
+    }
+    const now = this.now();
+    if (batch.status === 'running') {
+      throw new AppError(409, 'Đợt kết bạn đang chạy, hãy tạm dừng hoặc dùng nút Gửi tất cả.');
+    }
+    if (batch.status === 'rate_limited' && batch.cooldownUntil && now < batch.cooldownUntil) {
+      const remainingSeconds = Math.ceil((batch.cooldownUntil - now) / 1000);
+      throw new AppError(
+        409,
+        `Zalo đang giới hạn tần suất. Vui lòng chờ thêm ${remainingSeconds} giây trước khi gửi.`,
+        { cooldownUntil: batch.cooldownUntil },
+      );
+    }
+    const gateway = this.auth.getGateway();
+    if (!gateway) throw new AppError(401, 'Chưa đăng nhập Zalo. Hãy đăng nhập bằng mã QR trước.');
+    const recipient = this.store.getRecipient(recipientId);
+    if (!recipient || recipient.batchId !== batchId) throw new AppError(404, 'Không tìm thấy Người nhận.');
+    if (batch.template.trim() === '') throw new AppError(400, 'Chưa nhập Lời chào kết bạn.');
+    if (batch.templateErrors.length > 0) {
+      throw new AppError(400, `Lời chào kết bạn còn lỗi: ${batch.templateErrors[0]}`);
+    }
+    if (recipient.status === 'sending') throw new AppError(409, 'Người nhận này đang được gửi.');
+    if (recipient.status !== 'pending' && recipient.status !== 'failed' && recipient.status !== 'held') {
+      throw new AppError(409, 'Người nhận này không thể gửi lời mời.');
+    }
+    if (!recipient.resolvedUid) throw new AppError(400, 'Người nhận thiếu UID Zalo.');
+    if (!recipient.renderedText || recipient.renderError) {
+      throw new AppError(400, 'Lời chào kết bạn của Người nhận này không hợp lệ.');
+    }
+
+    const outcome = await this.sendFriendRequestOne(recipient, gateway);
+    if (outcome.type === 'rate_limited') {
+      this.enterRateLimited(batchId, outcome.message);
+    } else if (outcome.type === 'auth') {
+      this.setPaused(batchId, 'auth', 'Phiên Zalo không hợp lệ hoặc đã hết hạn. Hãy đăng nhập lại rồi bấm Tiếp tục.');
+    } else {
+      const fresh = this.requireBatch(batchId);
+      if (
+        (fresh.status === 'draft' || fresh.status === 'paused' || fresh.status === 'rate_limited') &&
+        !this.store.findNextEligibleRecipient(batchId)
+      ) {
+        this.completeBatch(batchId);
+      }
+    }
+    return this.getBatchDetail(batchId);
+  }
+
   private setPaused(batchId: string, reason: string, error: string | null): void {
     this.store.updateBatch(
       batchId,
@@ -946,11 +1148,41 @@ export class BatchService {
 
   private completeBatch(batchId: string): void {
     const now = this.now();
+    const batch = this.store.getBatch(batchId);
     this.store.updateBatch(
       batchId,
       { status: 'completed', finishedAt: now, cooldownUntil: null, pauseReason: null, error: null },
       now,
     );
     this.runtimes.delete(batchId);
+    if (batch && batch.kind === 'send') {
+      this.createFriendBatchIfNeeded(batch, now);
+    }
+  }
+
+  private createFriendBatchIfNeeded(source: BatchRow, now: number): void {
+    if (this.store.getFriendBatch(source.id)) return;
+    const needsFriend = this.store
+      .listRecipients(source.id)
+      .filter((recipient) => recipient.status === 'needs_friend');
+    if (needsFriend.length === 0) return;
+    const friendBatchId = randomUUID();
+    this.store.createBatch(friendBatchId, now, DEFAULT_BATCH_SETTINGS, 'friend_request', source.id);
+    this.store.updateBatch(friendBatchId, { columns: source.columns }, now);
+    this.store.replaceRecipients(
+      friendBatchId,
+      needsFriend.map((recipient) => ({
+        rowIndex: recipient.rowIndex,
+        zaloUid: recipient.zaloUid,
+        sdt: recipient.sdt,
+        resolvedUid: recipient.resolvedUid,
+        displayName: recipient.displayName,
+        rawData: recipient.rawData,
+        identityError: null,
+        status: 'pending' as RecipientStatus,
+        duplicateOf: null,
+      })),
+      now,
+    );
   }
 }
